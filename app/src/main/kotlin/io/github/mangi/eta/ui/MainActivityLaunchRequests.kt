@@ -9,6 +9,15 @@ import androidx.core.content.IntentCompat
 import io.github.mangi.eta.agent.voice.EtaAssistantOverlayService
 import io.github.mangi.eta.ui.state.ArchivedConversationRequest
 import io.github.mangi.eta.ui.components.ACTION_SPEECH_SETTINGS
+
+internal fun conversationHandoffSenderOptions(): Bundle? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+    return ActivityOptions.makeBasic().apply {
+        pendingIntentBackgroundActivityStartMode = conversationHandoffStartMode()
+    }.toBundle()
+}
+
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 internal fun conversationHandoffStartMode(): Int =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
         ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE

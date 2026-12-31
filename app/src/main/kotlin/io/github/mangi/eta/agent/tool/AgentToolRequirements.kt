@@ -133,9 +133,13 @@ internal object AgentToolRequirements {
 
     val toolNames: Set<String> get() = definitions.keys
 
-    /** Android 12 核心档只允许聊天上下文、Skills 与持久记忆工具。 */
+    /** 核心档只开放主屏无障碍操作，不包含虚拟屏、剪贴板和系统面板。 */
     private val coreProfileToolNames = setOf(
         "get_current_context",
+        "search_apps", "launch_app", "observe_screen", "release_gui",
+        "tap", "tap_area", "tap_element", "long_press", "long_press_element",
+        "swipe", "scroll", "scroll_element", "type_text", "press_key",
+        "wait", "wait_for_text", "wait_for_package",
         "memory_get",
         "memory_write",
         "skills_list",

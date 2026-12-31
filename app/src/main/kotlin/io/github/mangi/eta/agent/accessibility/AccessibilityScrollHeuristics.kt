@@ -9,6 +9,7 @@ import io.github.mangi.eta.agent.device.ScrollAxis
 import io.github.mangi.eta.agent.device.ScrollAxisContract
 import io.github.mangi.eta.agent.device.ScrollDirection
 import io.github.mangi.eta.agent.device.ScrollEvidenceContract
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 
 internal data class ScrollCandidate(
     val node: AccessibilityNodeInfo,
@@ -90,7 +91,7 @@ internal data class ScrollTargetIdentity(
 ) {
     companion object {
         fun from(node: AccessibilityNodeInfo): ScrollTargetIdentity = ScrollTargetIdentity(
-            uniqueId = node.uniqueId.orEmpty(),
+            uniqueId = node.compatUniqueId,
             viewId = node.viewIdResourceName.orEmpty(),
             className = node.className?.toString().orEmpty(),
             bounds = Rect().also(node::getBoundsInScreen),
@@ -107,6 +108,7 @@ internal object AccessibilityScrollHeuristics {
     private const val MAX_SCROLL_SEARCH_NODES = 512
     private const val SCROLL_ANCHOR_NODE_LIMIT = 48
 
+    private val platform = PlatformCapabilities()
     private val SCROLL_ACTION_IDS = setOf(
         AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id,
         AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id,
@@ -118,7 +120,6 @@ internal object AccessibilityScrollHeuristics {
         AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_DOWN.id,
         AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_LEFT.id,
         AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_RIGHT.id,
-        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id,
     )
 
     private val VERTICAL_DIRECTION_ACTION_IDS = setOf(
@@ -197,8 +198,12 @@ internal object AccessibilityScrollHeuristics {
     fun AccessibilityNodeInfo.hasScrollCapability(): Boolean {
         if (isScrollable) return true
         val actions = supportedActionIds()
-        return SCROLL_ACTION_IDS.any(actions::contains)
+        return SCROLL_ACTION_IDS.any(actions::contains) || supportsScrollInDirection(actions)
     }
+
+    private fun supportsScrollInDirection(actions: Set<Int>): Boolean =
+        platform.supportsDirectionalScroll &&
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id in actions
 
     fun chooseScrollMethod(
         node: AccessibilityNodeInfo,
@@ -239,6 +244,7 @@ internal object AccessibilityScrollHeuristics {
                 )
             }
         }
+        if (!platform.supportsDirectionalScroll) return null
         val inDirection = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id
         if (inDirection in actionIds) {
             val args = Bundle().apply {
@@ -288,7 +294,7 @@ internal object AccessibilityScrollHeuristics {
                 if (!node.isVisibleToUser) return
                 val bounds = node.boundsInScreenRect()
                 val key = buildString {
-                    append(node.uniqueId.orEmpty())
+                    append(node.compatUniqueId)
                     append('|')
                     append(node.className?.toString().orEmpty())
                     append('|')
@@ -299,7 +305,7 @@ internal object AccessibilityScrollHeuristics {
                     append(node.contentDescription?.toString().orEmpty().take(80))
                 }
                 if (
-                    node.uniqueId?.isNotBlank() == true ||
+                    node.compatUniqueId.isNotBlank() ||
                     node.viewIdResourceName?.isNotBlank() == true ||
                     node.text?.isNotBlank() == true ||
                     node.contentDescription?.isNotBlank() == true
@@ -361,7 +367,7 @@ internal object AccessibilityScrollHeuristics {
                 AccessibilityNodeInfo.ACTION_SCROLL_FORWARD in actions ||
                     AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD in actions
                 ) -> 2
-            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id in actions -> 1
+            supportsScrollInDirection(actions) -> 1
             else -> 0
         }
     }

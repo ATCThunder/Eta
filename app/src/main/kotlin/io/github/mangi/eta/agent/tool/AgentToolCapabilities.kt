@@ -20,7 +20,7 @@ import io.github.mangi.eta.agent.tool.device.SystemStateControls
 import io.github.mangi.eta.agent.tool.personal.AgentPersonalContextTools
 
 /**
- * 工具运行档：Android 12 核心档只暴露聊天上下文、Skills 与持久记忆；
+ * 工具运行档：Android 12 核心档开放聊天上下文、Skills、持久记忆与主屏无障碍操作；
  * 高版本扩展档保留既有设备、终端、浏览器、GUI、生图与主动心智能力。
  */
 internal enum class AgentToolProfile {
@@ -116,7 +116,8 @@ internal data class AgentToolCapabilities(
     }
 
     fun project(tools: JSONArray): JSONArray {
-        val rootProjected = AgentToolRequirements.project(tools, rootAvailable)
+        val core = toolProfile == AgentToolProfile.ANDROID12_CORE
+        val rootProjected = AgentToolRequirements.project(tools, rootAvailable && !core)
         return JSONArray().also { visible ->
             for (index in 0 until rootProjected.length()) {
                 val tool = rootProjected.getJSONObject(index)
@@ -129,6 +130,10 @@ internal data class AgentToolCapabilities(
                 } else {
                     if (unavailableCode(name) != null) continue
                     tool
+                }
+                if (core && name == "launch_app") {
+                    projectedTool.getJSONObject("function").getJSONObject("parameters")
+                        .getJSONObject("properties").remove("display")
                 }
                 narrowSwitchTargetsIfNeeded(projectedTool.getJSONObject("function"), name)
                 narrowContentMatchIfNeeded(projectedTool.getJSONObject("function"), name)
@@ -197,6 +202,15 @@ internal data class AgentToolCapabilities(
             setOf("oppo", "oneplus", "realme")
 
         fun capture(context: Context): AgentToolCapabilities {
+            val profile = AgentToolProfile.forSdk(Build.VERSION.SDK_INT)
+            if (profile == AgentToolProfile.ANDROID12_CORE) {
+                return AgentToolCapabilities(
+                    rootAvailable = false,
+                    accessibilityAvailable = AgentAccessibilityService.isAvailable(),
+                    appFunctionsSdkSupported = false,
+                    toolProfile = profile,
+                )
+            }
             val root = RootAccess.state.value
             val appFunctionsSdkSupported = PlatformCapabilities().supportsAppFunctions
             return AgentToolCapabilities(
@@ -226,7 +240,7 @@ internal data class AgentToolCapabilities(
                 } else {
                     emptyList()
                 },
-                toolProfile = AgentToolProfile.forSdk(Build.VERSION.SDK_INT),
+                toolProfile = profile,
             )
         }
     }

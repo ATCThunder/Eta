@@ -23,26 +23,19 @@ internal object AgentToolCatalog {
         disabledTools: Set<String> = emptySet(),
         toolProfile: AgentToolProfile = capabilities.toolProfile,
     ): JSONArray =
-        capabilities.project(JSONArray().also { tools ->
-            if (toolProfile == AgentToolProfile.ANDROID12_CORE) {
-                AgentContextAppToolCatalog.appendTo(tools, profile = toolProfile)
-                AgentSkillToolCatalog.appendTo(
-                    tools,
-                    githubDiscovery = skillGitHubDiscovery,
-                    githubInstall = skillGitHubInstall,
-                )
-                if (memoryTools) {
-                    AgentMemoryToolCatalog.appendTo(tools, writable = memoryWritable)
-                }
-            } else {
-                AgentContextAppToolCatalog.appendTo(tools, profile = toolProfile)
+        capabilities.copy(toolProfile = toolProfile).project(JSONArray().also { tools ->
+            val extended = toolProfile == AgentToolProfile.HIGH_VERSION_EXTENDED
+            AgentContextAppToolCatalog.appendTo(tools)
+            if (extended) {
                 AgentContextAppToolCatalog.appendAppFunctions(
                     tools = tools,
                     allowList = deviceDirectTools,
                     allowExecute = deviceSensitiveActionTools,
                 )
-                AgentGestureToolCatalog.appendTo(tools)
-                AgentTextSystemToolCatalog.appendTo(tools)
+            }
+            AgentGestureToolCatalog.appendTo(tools)
+            AgentTextSystemToolCatalog.appendTo(tools)
+            if (extended) {
                 AgentDeviceToolCatalog.appendTo(
                     tools,
                     directTools = deviceDirectTools,
@@ -53,20 +46,20 @@ internal object AgentToolCatalog {
                     AgentWebToolCatalog.appendTo(tools, includeSearch = localWebSearch)
                     AgentBrowserToolCatalog.appendTo(tools)
                 }
-                AgentSkillToolCatalog.appendTo(
-                    tools,
-                    githubDiscovery = skillGitHubDiscovery,
-                    githubInstall = skillGitHubInstall,
-                )
-                if (memoryTools) {
-                    AgentMemoryToolCatalog.appendTo(tools, writable = memoryWritable)
-                    AgentMindToolCatalog.appendTo(tools, writable = memoryWritable)
-                }
-                if (terminalTools) {
-                    AgentFileVisionToolCatalog.appendTo(tools)
-                    AgentTerminalToolCatalog.appendTo(tools)
-                    AgentFileToolCatalog.appendTo(tools)
-                }
+            }
+            AgentSkillToolCatalog.appendTo(
+                tools,
+                githubDiscovery = skillGitHubDiscovery,
+                githubInstall = skillGitHubInstall,
+            )
+            if (memoryTools) {
+                AgentMemoryToolCatalog.appendTo(tools, writable = memoryWritable)
+                if (extended) AgentMindToolCatalog.appendTo(tools, writable = memoryWritable)
+            }
+            if (extended && terminalTools) {
+                AgentFileVisionToolCatalog.appendTo(tools)
+                AgentTerminalToolCatalog.appendTo(tools)
+                AgentFileToolCatalog.appendTo(tools)
             }
         }).let { projected ->
             if (disabledTools.isEmpty()) {

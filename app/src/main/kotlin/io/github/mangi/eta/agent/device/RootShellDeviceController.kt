@@ -194,17 +194,21 @@ internal class RootShellDeviceController(
             }
         }
         val observedPkg = focus.optString("package")
-        val excludedPackages = screenshotExcludedPackages()
+        // 入口排除名单只可消费一次。无截图的观察保留它，判定与实际截图共享同一份。
+        val excludedPackages by lazy(LazyThreadSafetyMode.NONE) { screenshotExcludedPackages() }
         val autoScreenshotFallback = ScreenObservationMetadata.shouldAutoAttachScreenshot(
             includeScreenshotRequested = includeScreenshot,
             includeUiTree = includeUiTree,
             uiNodeCount = nodes.size,
             supportsImageInput = supportsImageInput(),
-            isExcludedPackage = observedPkg.isNotBlank() && observedPkg in excludedPackages,
+            isExcludedPackage = { observedPkg in excludedPackages },
             allowAutoFallback = allowAutoScreenshotFallback,
         )
-        val shouldCaptureScreenshot = includeScreenshot || autoScreenshotFallback
-        val capture = if (shouldCaptureScreenshot) captureScreenshot(displayId) else ScreenCapture.notRequested()
+        val capture = if (includeScreenshot || autoScreenshotFallback) {
+            captureScreenshot(displayId, excludedPackages)
+        } else {
+            ScreenCapture.notRequested()
+        }
         val image = capture.image
         val coordinateSpace = if (image?.width != null && image.height != null) {
             CoordinateSpace(
@@ -426,8 +430,8 @@ internal class RootShellDeviceController(
 
     fun inputText(text: String, displayId: Int = Display.DEFAULT_DISPLAY): String {
         if (text.isEmpty()) return errorJson("INVALID_ARGUMENT", "text 不能为空")
-        if (text.length > MAX_INPUT_TEXT_CHARS) {
-            return errorJson("TEXT_TOO_LONG", "input_text 最多支持 $MAX_INPUT_TEXT_CHARS 个字符")
+        if (text.length > MAX_REPLACE_TEXT_CHARS) {
+            return errorJson("TEXT_TOO_LONG", "输入文本最多支持 $MAX_REPLACE_TEXT_CHARS 个字符")
         }
         AgentAccessibilityService.current()?.let { service ->
             val settleAnchor = service.currentUiActivitySequence()
@@ -877,7 +881,7 @@ internal class RootShellDeviceController(
         return inputCommand(command, "open_system_panel")
     }
 
-    private fun captureScreenshot(displayId: Int = Display.DEFAULT_DISPLAY): ScreenCapture {
+    private fun captureScreenshot(displayId: Int, excludedPackages: Set<String>): ScreenCapture {
         if (CanvasRoutingPolicy.isVirtualDisplay(displayId)) {
             val vdBitmap = VirtualDisplayController.captureScreenshotBitmap()
             if (vdBitmap != null) {
@@ -922,7 +926,6 @@ internal class RootShellDeviceController(
             }
             return ScreenCapture.failed(source = "virtual_display", code = "SCREENSHOT_UNAVAILABLE")
         }
-        val excludedPackages = screenshotExcludedPackages()
         // 优先逐窗口截图以排除 Eta 浮层。
         val service = AgentAccessibilityService.current()
         if (service != null) {
@@ -1725,7 +1728,6 @@ internal class RootShellDeviceController(
     }
 
     companion object {
-        private const val MAX_INPUT_TEXT_CHARS = 1_000
         private const val MAX_REPLACE_TEXT_CHARS = 4_000
         private const val MAX_CLIPBOARD_TEXT_CHARS = 20_000
         private val ROOT_OBSERVATION_IDS = AtomicLong(0)

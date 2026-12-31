@@ -254,6 +254,16 @@ class OpenAiResponsesProviderTest {
         val fnOutput = request.getJSONArray("input").getJSONObject(2)
         assertEquals("function_call_output", fnOutput.getString("type"))
         assertEquals("input_image", fnOutput.getJSONArray("output").getJSONObject(1).getString("type"))
+        assertEquals(screenshot.reference, fnOutput.getJSONArray("output").getJSONObject(1).getString("image_url"))
+        val textOnly = OpenAiResponsesProvider.buildRequestJson(
+            config = config("https://example.com/v1").copy(supportsImageInput = false),
+            messages = messages,
+            tools = tools,
+            toolResultImages = mapOf("call_1" to listOf(screenshot)),
+        ).getJSONArray("input").toString()
+        assertTrue(textOnly.contains("function_call_output"))
+        assertFalse(textOnly.contains("input_image"))
+        assertFalse(textOnly.contains("data:image/"))
         assertFalse(request.getJSONArray("tools").getJSONObject(0).getBoolean("strict"))
         assertEquals("web_search", request.getJSONArray("tools").getJSONObject(1).getString("type"))
 

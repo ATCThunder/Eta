@@ -1,5 +1,14 @@
 package io.github.mangi.eta.agent.accessibility
 
+import android.view.accessibility.AccessibilityNodeInfo
+import io.github.mangi.eta.core.platform.PlatformCapabilities
+
+private val nodePlatform = PlatformCapabilities()
+
+/** 旧平台没有节点唯一标识，沿用空 ID 的语义校验与歧义拒绝逻辑。 */
+internal val AccessibilityNodeInfo.compatUniqueId: String
+    get() = if (nodePlatform.supportsAccessibilityNodeUniqueId) uniqueId.orEmpty() else ""
+
 /** 可在 JVM 中验证的节点身份指纹；viewId 不是列表项唯一标识。 */
 internal data class AccessibilityNodeIdentity(
     val uniqueId: String,

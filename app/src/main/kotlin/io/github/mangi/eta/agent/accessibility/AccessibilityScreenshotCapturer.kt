@@ -11,16 +11,21 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.annotation.RequiresApi
+import io.github.mangi.eta.agent.overlay.AgentOverlayClearance
 import io.github.mangi.eta.core.AndroidAgentLogger
+import io.github.mangi.eta.core.platform.PlatformApiLevel
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 负责无障碍整屏截图（虚拟屏回退）与按窗口去浮层合图截图。
+ * Android 12/13 通过无障碍截取主屏，Android 14 起优先逐窗口合图。
  * 保持在工作线程等待回调、在有界后台线程复制硬件位图，避免阻塞主线程。
  */
 internal class AccessibilityScreenshotCapturer(
@@ -33,6 +38,8 @@ internal class AccessibilityScreenshotCapturer(
             return AgentAccessibilityService.ScreenshotCaptureResult.unavailable()
         }
         val latch = CountDownLatch(1)
+        val lock = Any()
+        var accepting = true
         var bitmap: Bitmap? = null
         var failureCode: Int? = null
         runCatching {
@@ -42,7 +49,12 @@ internal class AccessibilityScreenshotCapturer(
                 object : AccessibilityService.TakeScreenshotCallback {
                     override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
                         try {
-                            bitmap = convertToSoftwareBitmap(screenshot)
+                            val converted = convertToSoftwareBitmap(screenshot)
+                            synchronized(lock) {
+                                if (accepting) bitmap = converted else converted?.recycle()
+                            }
+                        } catch (_: RuntimeException) {
+                            failureCode = AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR
                         } finally {
                             latch.countDown()
                         }
@@ -64,14 +76,18 @@ internal class AccessibilityScreenshotCapturer(
             Thread.currentThread().interrupt()
             false
         }
-        val captured = bitmap
+        val captured = synchronized(lock) {
+            accepting = false
+            if (!completed) bitmap?.recycle()
+            bitmap.takeIf { completed }
+        }
         return AgentAccessibilityService.ScreenshotCaptureResult(
             bitmap = captured,
             complete = completed && captured != null,
             expectedWindows = 1,
             capturedWindows = if (captured != null) 1 else 0,
             missingWindowIds = if (captured != null) emptyList() else listOf(displayId),
-            failureCodes = failureCode?.let { mapOf(displayId to it) }.orEmpty(),
+            failureCodes = if (completed) failureCode?.let { mapOf(displayId to it) }.orEmpty() else emptyMap(),
             timedOut = !completed,
             criticalWindowMissing = captured == null,
         )
@@ -90,6 +106,31 @@ internal class AccessibilityScreenshotCapturer(
         if (Looper.myLooper() == Looper.getMainLooper()) {
             return AgentAccessibilityService.ScreenshotCaptureResult.unavailable().also { signalWindowsSubmitted() }
         }
+        if (PlatformCapabilities().supportsAccessibilityWindowScreenshot) {
+            return captureWindows(excludedPackages, ::signalWindowsSubmitted)
+        }
+        return try {
+            // 整屏路径无法安全裁掉指定包的退场窗口，保留节点结果，禁止回退到未过滤的截图。
+            if (excludedPackages.isNotEmpty()) {
+                AgentAccessibilityService.ScreenshotCaptureResult.blockedByUnknownWindow(
+                    expectedWindows = 1,
+                    windowIds = listOf(Display.DEFAULT_DISPLAY),
+                )
+            } else {
+                AgentOverlayClearance.aroundDisplayScreenshot {
+                    captureDisplayScreenshot(Display.DEFAULT_DISPLAY)
+                } ?: AgentAccessibilityService.ScreenshotCaptureResult.unavailable()
+            }
+        } finally {
+            signalWindowsSubmitted()
+        }
+    }
+
+    @RequiresApi(PlatformApiLevel.ANDROID_14)
+    private fun captureWindows(
+        excludedPackages: Set<String>,
+        signalWindowsSubmitted: () -> Unit,
+    ): AgentAccessibilityService.ScreenshotCaptureResult {
         val startedAt = SystemClock.elapsedRealtime()
         val allWindows = service.windows
             ?: return AgentAccessibilityService.ScreenshotCaptureResult.unavailable().also { signalWindowsSubmitted() }

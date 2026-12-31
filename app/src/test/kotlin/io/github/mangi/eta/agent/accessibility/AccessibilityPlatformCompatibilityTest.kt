@@ -6,6 +6,7 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import io.github.mangi.eta.agent.device.RootShellDeviceController
+import io.github.mangi.eta.agent.device.ScrollDirection
 import io.github.mangi.eta.core.AgentLogger
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -28,6 +29,125 @@ import org.robolectric.util.ReflectionHelpers
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class AccessibilityPlatformCompatibilityTest {
+    @Test
+    @Config(sdk = [31, 32, 33])
+    @Suppress("DEPRECATION")
+    fun legacyScrollActionsWorkWithoutAndroid14DirectionalAction() {
+        val node = AccessibilityNodeInfo.obtain()
+        try {
+            assertFalse(with(AccessibilityScrollHeuristics) { node.hasScrollCapability() })
+            assertNull(AccessibilityScrollHeuristics.chooseScrollMethod(node, ScrollDirection.DOWN))
+            // 旧式 forward 只有在节点已有纵向滚动证据时才可当作向下滚动。
+            node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP)
+            node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+            assertTrue(with(AccessibilityScrollHeuristics) { node.hasScrollCapability() })
+            assertEquals(
+                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,
+                AccessibilityScrollHeuristics.chooseScrollMethod(node, ScrollDirection.DOWN)?.actionId,
+            )
+        } finally {
+            node.recycle()
+        }
+    }
+
+    @Test
+    fun android14StillUsesDirectionalScrollWhenItIsTheOnlyAction() {
+        val node = AccessibilityNodeInfo().apply {
+            addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION)
+        }
+        val method = AccessibilityScrollHeuristics.chooseScrollMethod(node, ScrollDirection.DOWN)
+        assertEquals(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id, method?.actionId)
+        assertEquals(android.view.View.FOCUS_DOWN, method?.args?.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_DIRECTION_INT))
+    }
+
+    @Test
+    @Config(sdk = [31, 33])
+    fun unsupportedProtectionBackendDoesNotAttemptAndroid14Broadcast() {
+        var status: AccessibilityProtectionClient.ControlStatus? = null
+        AccessibilityProtectionClient.setEnabled(RuntimeEnvironment.getApplication(), true) { status = it.status }
+        assertEquals(AccessibilityProtectionClient.ControlStatus.UNAVAILABLE, status)
+    }
+
+    @Test
+    @Config(sdk = [31, 32, 33])
+    @Suppress("DEPRECATION")
+    fun mainDisplayObservationPreservesNodesAndOnlyConsumesExclusionsForCapture() {
+        withConnectedService { service ->
+            val root = AccessibilityNodeInfo.obtain().apply {
+                packageName = "example.checkin"
+                className = "android.widget.Button"
+                text = "今日签到"
+                isVisibleToUser = true
+                isEnabled = true
+                isClickable = true
+                setBoundsInScreen(Rect(10, 10, 100, 80))
+            }
+            val window = AccessibilityWindowInfo.obtain().also {
+                shadowOf(it).setType(AccessibilityWindowInfo.TYPE_APPLICATION)
+                shadowOf(it).setRoot(root)
+            }
+            shadowOf(service).setWindowsOnDisplay(0, listOf(window))
+            val reads = AtomicInteger()
+            val device = RootShellDeviceController(
+                NoOpLogger,
+                rootAvailable = { false },
+                screenshotExcludedPackages = {
+                    reads.incrementAndGet()
+                    setOf("entry.app")
+                },
+            )
+            val executor = Executors.newSingleThreadExecutor()
+            fun observe(screenshot: Boolean) = executor.submit<RootShellDeviceController.Observation> {
+                device.observe(
+                    includeScreenshot = screenshot,
+                    includeUiTree = true,
+                    maxNodes = 60,
+                    allowAutoScreenshotFallback = true,
+                )
+            }.get(5, TimeUnit.SECONDS)
+            try {
+                val tree = observe(false)
+                assertEquals("今日签到", JSONObject(tree.content).getJSONArray("ui_nodes").getJSONObject(0).getString("text"))
+                assertFalse(JSONObject(tree.content).getJSONObject("screenshot").getBoolean("requested"))
+                assertNull(tree.image)
+                assertEquals(0, reads.get())
+                val blocked = observe(true)
+                assertEquals(1, reads.get())
+                assertNotNull(blocked.elementObservation)
+                assertNull(blocked.image)
+                assertNull(blocked.coordinateSpace)
+                val result = JSONObject(blocked.content).getJSONObject("screenshot")
+                assertTrue(result.getBoolean("critical_window_missing"))
+                assertFalse(result.getBoolean("attached"))
+            } finally {
+                executor.shutdownNow()
+                device.close()
+            }
+        }
+    }
+
+    @Test
+    @Config(sdk = [31, 32, 33])
+    fun displayCaptureSubmitsOnceAndNeverFallsThroughToPerWindowCapture() {
+        withConnectedService { service ->
+            val executor = Executors.newSingleThreadExecutor()
+            val submissions = AtomicInteger()
+            try {
+                val capture = executor.submit<AgentAccessibilityService.ScreenshotCaptureResult> {
+                    service.captureScreenshotExcludingOverlays {
+                        submissions.incrementAndGet()
+                    }
+                }.get(5, TimeUnit.SECONDS)
+                assertEquals(1, submissions.get())
+                assertEquals(1, capture.expectedWindows)
+                assertEquals(capture.bitmap != null, capture.complete)
+                capture.bitmap?.recycle()
+            } finally {
+                executor.shutdownNow()
+            }
+        }
+    }
+
     @Test
     fun observationKeepsNodesWhenNoWindowCanBeCaptured() {
         withConnectedService { service ->

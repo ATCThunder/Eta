@@ -3,7 +3,6 @@ package io.github.mangi.eta.agent.tool.device
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.view.Display
 import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
@@ -90,7 +89,8 @@ internal class AppLaunchTools(
         val mainForegroundPkg = AgentAccessibilityService.current()?.currentPackageName(Display.DEFAULT_DISPLAY)
         val launchPlan = CanvasRoutingPolicy.decideLaunchPlan(
             virtualDisplayEnabled = virtualDisplayEnabled(),
-            backendAvailable = VirtualDisplayController.isBackendAvailable(rootAvailable(), lsposedAvailable()),
+            backendAvailable = virtualDisplayEnabled() &&
+                VirtualDisplayController.isBackendAvailable(rootAvailable(), lsposedAvailable()),
             requested = requestedDisplay,
             targetPackage = app.packageName,
             foregroundPackageOnMainDisplay = mainForegroundPkg,
@@ -152,7 +152,7 @@ internal class AppLaunchTools(
         logger.info(
             "Agent local tool action=launch_app outcome=${verification.launchStatus} " +
                 "canvas=$finalCanvas reason=$canvasReason display=$finalDisplayId " +
-                "root=${RootAccess.state.value.status.name.lowercase()} " +
+                "rootAvailable=${rootAvailable()} " +
                 "lsposed=${lsposedAvailable()}",
         )
         return JSONObject()
@@ -224,7 +224,8 @@ internal class AppLaunchTools(
         val mainForegroundPkg = AgentAccessibilityService.current()?.currentPackageName(Display.DEFAULT_DISPLAY)
         val launchPlan = CanvasRoutingPolicy.decideLaunchPlan(
             virtualDisplayEnabled = virtualDisplayEnabled(),
-            backendAvailable = VirtualDisplayController.isBackendAvailable(rootAvailable(), lsposedAvailable()),
+            backendAvailable = virtualDisplayEnabled() &&
+                VirtualDisplayController.isBackendAvailable(rootAvailable(), lsposedAvailable()),
             requested = CanvasRoutingPolicy.RequestedDisplay.AUTO,
             targetPackage = resolvedPkg,
             foregroundPackageOnMainDisplay = mainForegroundPkg,
@@ -313,10 +314,8 @@ internal class AppLaunchTools(
         val context = requireContext()
         val packageManager = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolveInfos = packageManager.queryIntentActivities(
-            intent,
-            PackageManager.ResolveInfoFlags.of(0L),
-        )
+        @Suppress("DEPRECATION")
+        val resolveInfos = packageManager.queryIntentActivities(intent, 0)
         val apps = linkedMapOf<String, AppInfo>()
         resolveInfos.forEach { resolveInfo ->
             val activityInfo = resolveInfo.activityInfo ?: return@forEach

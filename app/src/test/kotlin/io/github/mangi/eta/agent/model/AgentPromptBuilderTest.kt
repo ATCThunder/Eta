@@ -187,6 +187,35 @@ class AgentPromptBuilderTest {
     }
 
     @Test
+    fun mainDisplayGuidanceMatchesObservationAndVisionCapabilities() {
+        fun prompt(vision: Boolean, observe: Boolean = true): String {
+            val tools = mutableSetOf("search_apps", "launch_app", "release_gui")
+            if (observe) tools += "observe_screen"
+            return AgentPromptBuilder.buildSystemMessages(
+                config = modelConfig("", terminalTools = false, browserTools = false).copy(supportsImageInput = vision),
+                skillContext = SkillContext.EMPTY,
+                memoryContext = AgentMemoryContext.DISABLED,
+                rootAvailable = false,
+                visibleToolNames = tools,
+            ).systemContents().joinToString("\n")
+        }
+
+        val visual = prompt(vision = true)
+        assertTrue(visual.contains("screenshot.attached"))
+        assertTrue(visual.contains("include_screenshot=true"))
+        assertTrue(visual.contains("签到前先检查今日状态"))
+        assertTrue(visual.contains("请用户接管"))
+        assertFalse(visual.contains("后台虚拟屏"))
+        assertFalse(visual.contains("present_to_user"))
+        val textOnly = prompt(vision = false)
+        assertTrue(textOnly.contains("只能读取 UI 节点"))
+        assertFalse(textOnly.contains("include_screenshot=true"))
+        val disconnected = prompt(vision = true, observe = false)
+        assertTrue(disconnected.contains("检查 Eta 无障碍服务和工具开关"))
+        assertFalse(disconnected.contains("include_screenshot=true"))
+    }
+
+    @Test
     fun visibleToolNamesFilterOutUnavailableSectionsToAvoidGhostInstructions() {
         val messages = AgentPromptBuilder.buildSystemMessages(
             config = modelConfig("", terminalTools = true, browserTools = true, subagentTools = true),

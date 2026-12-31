@@ -27,6 +27,9 @@ internal enum class UnsupportedFeature(val requiredApiLevel: Int) {
     SKILLS_CORE(PlatformApiLevel.ANDROID_12),
     TEXT_OVERLAY_ASSISTANT(PlatformApiLevel.ANDROID_12),
     MEMORY_CORE(PlatformApiLevel.ANDROID_12),
+    ACCESSIBILITY_NODE_UNIQUE_ID(PlatformApiLevel.ANDROID_13),
+    ACCESSIBILITY_DIRECTIONAL_SCROLL(PlatformApiLevel.ANDROID_14),
+    ACCESSIBILITY_WINDOW_SCREENSHOT(PlatformApiLevel.ANDROID_14),
     NOTIFICATION_RUNTIME_PERMISSION(PlatformApiLevel.ANDROID_13),
     PREDICTIVE_BACK(PlatformApiLevel.ANDROID_13),
     SPECIAL_USE_FOREGROUND_SERVICE(PlatformApiLevel.ANDROID_14),
@@ -99,6 +102,12 @@ internal class PlatformCapabilities(
 
     /** Android 12 核心档（API 31+）：聊天、Skills、文本悬浮助手与本地记忆。 */
     val supportsAndroid12Core: Boolean get() = sdkInt >= PlatformApiLevel.ANDROID_12
+    @get:androidx.annotation.ChecksSdkIntAtLeast(api = PlatformApiLevel.ANDROID_13)
+    val supportsAccessibilityNodeUniqueId: Boolean get() = sdkInt >= UnsupportedFeature.ACCESSIBILITY_NODE_UNIQUE_ID.requiredApiLevel
+    @get:androidx.annotation.ChecksSdkIntAtLeast(api = PlatformApiLevel.ANDROID_14)
+    val supportsDirectionalScroll: Boolean get() = sdkInt >= UnsupportedFeature.ACCESSIBILITY_DIRECTIONAL_SCROLL.requiredApiLevel
+    @get:androidx.annotation.ChecksSdkIntAtLeast(api = PlatformApiLevel.ANDROID_14)
+    val supportsAccessibilityWindowScreenshot: Boolean get() = sdkInt >= UnsupportedFeature.ACCESSIBILITY_WINDOW_SCREENSHOT.requiredApiLevel
     val supportsNotificationRuntimePermission: Boolean get() = sdkInt >= PlatformApiLevel.ANDROID_13
     val supportsPredictiveBack: Boolean get() = sdkInt >= PlatformApiLevel.ANDROID_13
     val supportsSpecialUseForegroundService: Boolean get() = sdkInt >= PlatformApiLevel.ANDROID_14
@@ -107,6 +116,7 @@ internal class PlatformCapabilities(
     val supportsLocalNetworkPermission: Boolean get() = sdkInt >= PlatformApiLevel.ANDROID_17
 
     /** 扩展运行档尚未迁移到 Android 12；仅在原 Android 14+ 平台启用，避免预热或注册未迁移服务。 */
+    @get:androidx.annotation.ChecksSdkIntAtLeast(api = PlatformApiLevel.ANDROID_14)
     val supportsExtendedRuntime: Boolean get() = sdkInt >= PlatformApiLevel.ANDROID_14
 
     val supportsSkillsCore: Boolean get() = supportsAndroid12Core

@@ -9,6 +9,8 @@ import io.github.mangi.eta.agent.voice.EtaAssistantOverlayService
 import io.github.mangi.eta.ui.state.ArchivedConversationRequest
 import io.github.mangi.eta.ui.components.ACTION_SPEECH_SETTINGS
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -17,6 +19,18 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(application = android.app.Application::class)
 class MainActivityLaunchRequestsTest {
+    @Test
+    @Config(sdk = [31, 32, 33])
+    fun olderSystemsSendConversationHandoffsWithoutBackgroundStartOptions() {
+        assertNull(conversationHandoffSenderOptions())
+    }
+
+    @Test
+    @Config(sdk = [34, 36])
+    fun newerSystemsKeepExplicitConversationHandoffOptions() {
+        assertNotNull(conversationHandoffSenderOptions())
+    }
+
     @Test
     fun `重建不重新执行已消费的启动会话`() {
         val originalIntent = Intent(EtaAssistantOverlayService.ACTION_OPEN_CONVERSATION)

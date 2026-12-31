@@ -300,7 +300,7 @@ internal class AgentRuntimeRunExecutor(
                     BrowserSessionRegistry.get(browserKey)
                 }
             }
-            guiRun = if (!extendedToolsEnabled || isMindPulseRun) {
+            guiRun = if (isMindPulseRun || scheduledRunContext?.capabilities?.guiTools == false) {
                 null
             } else {
                 guiControl.openRun(request.runId, runController) { status ->
@@ -351,35 +351,31 @@ internal class AgentRuntimeRunExecutor(
                     entrySurfaceGuard?.consumeScreenshotExcludedPackages().orEmpty()
                 },
                 beforeToolExecution = { toolName ->
-                    if (!extendedToolsEnabled) {
+                    val requiresAccessibility =
+                        AgentToolRequirements.requiresAccessibility(toolName)
+                    if (
+                        !requiresAccessibility &&
+                        !AgentOverlayVisibilityPolicy.requiresEntrySurfaceDismissal(toolName)
+                    ) {
                         ToolExecutionDecision.Allow
                     } else {
-                        val requiresAccessibility =
-                            AgentToolRequirements.requiresAccessibility(toolName)
-                        if (
-                            !requiresAccessibility &&
-                            !AgentOverlayVisibilityPolicy.requiresEntrySurfaceDismissal(toolName)
-                        ) {
-                            ToolExecutionDecision.Allow
+                        val accessibility = if (requiresAccessibility) {
+                            AgentAccessibilityKeeper.ensureEnabledForGuiOperation(appContext)
                         } else {
-                            val accessibility = if (requiresAccessibility) {
-                                AgentAccessibilityKeeper.ensureEnabledForGuiOperation(appContext)
-                            } else {
-                                null
-                            }
-                            when {
-                                accessibility != null && !accessibility.available ->
-                                    ToolExecutionDecision.Reject(
-                                        code = accessibility.code,
-                                        message = accessibility.message,
-                                    )
-                                entrySurfaceGuard?.dismissOnce() == false ->
-                                    ToolExecutionDecision.Reject(
-                                        code = "ENTRY_SURFACE_NOT_READY",
-                                        message = "入口窗口关闭未完成；本次工具未执行，请勿在当前任务中重复调用",
-                                    )
-                                else -> ToolExecutionDecision.Allow
-                            }
+                            null
+                        }
+                        when {
+                            accessibility != null && !accessibility.available ->
+                                ToolExecutionDecision.Reject(
+                                    code = accessibility.code,
+                                    message = accessibility.message,
+                                )
+                            entrySurfaceGuard?.dismissOnce() == false ->
+                                ToolExecutionDecision.Reject(
+                                    code = "ENTRY_SURFACE_NOT_READY",
+                                    message = "入口窗口关闭未完成；本次工具未执行，请勿在当前任务中重复调用",
+                                )
+                            else -> ToolExecutionDecision.Allow
                         }
                     }
                 },

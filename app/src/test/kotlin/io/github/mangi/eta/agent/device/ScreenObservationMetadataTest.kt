@@ -83,6 +83,21 @@ class ScreenObservationMetadataTest {
     }
 
     @Test
+    fun compressedScreenshotCoordinatesMapToThePhysicalDisplay() {
+        val space = RootShellDeviceController.CoordinateSpace(
+            screenWidth = 1080,
+            screenHeight = 2400,
+            screenshotWidth = 540,
+            screenshotHeight = 1200,
+        )
+        val center = space.fromScreenshot(270, 600)
+        assertEquals(540, center.x)
+        assertEquals(1200, center.y)
+        assertTrue(runCatching { space.fromScreenshot(540, 600) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { space.fromScreenshot(270, -1) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
     fun `auto screenshot fallback only fires on empty observe_screen trees for vision models`() {
         assertTrue(
             ScreenObservationMetadata.shouldAutoAttachScreenshot(
@@ -90,7 +105,7 @@ class ScreenObservationMetadataTest {
                 includeUiTree = true,
                 uiNodeCount = 0,
                 supportsImageInput = true,
-                isExcludedPackage = false,
+                isExcludedPackage = { false },
                 allowAutoFallback = true,
             ),
         )
@@ -100,7 +115,7 @@ class ScreenObservationMetadataTest {
                 includeUiTree = true,
                 uiNodeCount = 0,
                 supportsImageInput = true,
-                isExcludedPackage = false,
+                isExcludedPackage = { false },
                 allowAutoFallback = true,
             ),
         )
@@ -110,7 +125,7 @@ class ScreenObservationMetadataTest {
                 includeUiTree = true,
                 uiNodeCount = 4,
                 supportsImageInput = true,
-                isExcludedPackage = false,
+                isExcludedPackage = { false },
                 allowAutoFallback = true,
             ),
         )
@@ -120,7 +135,7 @@ class ScreenObservationMetadataTest {
                 includeUiTree = true,
                 uiNodeCount = 0,
                 supportsImageInput = false,
-                isExcludedPackage = false,
+                isExcludedPackage = { false },
                 allowAutoFallback = true,
             ),
         )
@@ -130,7 +145,7 @@ class ScreenObservationMetadataTest {
                 includeUiTree = true,
                 uiNodeCount = 0,
                 supportsImageInput = true,
-                isExcludedPackage = true,
+                isExcludedPackage = { true },
                 allowAutoFallback = true,
             ),
         )
@@ -140,7 +155,7 @@ class ScreenObservationMetadataTest {
                 includeUiTree = true,
                 uiNodeCount = 0,
                 supportsImageInput = true,
-                isExcludedPackage = false,
+                isExcludedPackage = { false },
                 allowAutoFallback = false,
             ),
         )

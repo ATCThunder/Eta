@@ -136,6 +136,7 @@ class AgentRuntimeWireTest {
     }
 
     @Test
+    @Config(sdk = [31, 34, 36])
     fun screenshotsKeepExactBytesAndFormatAcrossDescriptorAndInlineTransport() {
         val bitmap = Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888).apply {
             eraseColor(android.graphics.Color.argb(128, 96, 128, 192))
@@ -177,7 +178,8 @@ class AgentRuntimeWireTest {
                 assertEquals(mime, restored.mimeType)
                 assertTrue(restored.preserveOriginal)
                 assertArrayEquals(original, Base64.decode(restored.reference.substringAfter("base64,"), Base64.DEFAULT))
-                inline.getParcelableArrayList("images", android.os.Bundle::class.java)!!.single().remove("preserve_original")
+                androidx.core.os.BundleCompat.getParcelableArrayList(inline, "images", android.os.Bundle::class.java)!!
+                    .single().remove("preserve_original")
                 assertFalse(AgentRuntimeWire.runRequestFromBundle(inline).images.single().preserveOriginal)
             }
         } finally { bitmap.recycle() }

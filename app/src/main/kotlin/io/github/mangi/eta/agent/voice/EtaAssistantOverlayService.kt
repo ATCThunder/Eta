@@ -63,6 +63,7 @@ import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.model.AppearanceSettings
 import io.github.mangi.eta.data.repository.AppearanceSettingsRepository
 import io.github.mangi.eta.ui.MainActivity
+import io.github.mangi.eta.ui.conversationHandoffSenderOptions
 import io.github.mangi.eta.ui.conversationHandoffStartMode
 import io.github.mangi.eta.ui.app.AgentAppTheme
 import io.github.mangi.eta.ui.state.AgentRunEventCoalescer
@@ -1009,10 +1010,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
                 PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 creatorOptions.toBundle(),
             )
-            val senderOptions = ActivityOptions.makeBasic().apply {
-                pendingIntentBackgroundActivityStartMode = conversationHandoffStartMode()
-            }
-            pendingIntent.send(this, 0, null, null, null, null, senderOptions.toBundle())
+            pendingIntent.send(this, 0, null, null, null, null, conversationHandoffSenderOptions())
         }.onFailure { failure ->
             handoffInProgress = false
             AndroidAgentLogger.warn("Eta assistant handoff activity launch failed: type=${failure.safeLogType()}")

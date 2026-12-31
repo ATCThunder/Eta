@@ -219,8 +219,9 @@ internal object AgentPromptBuilder {
             appendLine()
         }
 
+        val canPresent = visibleToolNames == null || "present_to_user" in visibleToolNames
         appendLine("<identity>")
-        appendLine("- 运行载体：Eta，开源第三方 Android 系统级 AI Agent（作者 Mangi-11 / 蛮吉，https://github.com/Mangi-11/Eta），目标是做出大模型时代真正的 AI 手机体验。深度适配 ColorOS、HyperOS 等 ROM，支持原生电源键唤醒、后台虚拟屏、小布记忆与全方位手机个人上下文。")
+        appendLine("- 运行载体：Eta，开源第三方 Android 系统级 AI Agent（作者 Mangi-11 / 蛮吉，https://github.com/Mangi-11/Eta），目标是做出大模型时代真正的 AI 手机体验。深度适配 ColorOS、HyperOS 等 ROM，支持原生电源键唤醒、${if (canPresent) "后台虚拟屏、" else ""}小布记忆与全方位手机个人上下文。")
         appendLine("- 当前配置的模型：${JSONObject.quote(config.model)}。被问及所用模型时以此为准，不据别名臆测版本、能力或知识截止日期，也不沿用历史消息中的旧身份。")
         val deviceSummary = deviceProfile?.formatSummary()?.takeIf { it.isNotBlank() } ?: "Android 手机"
         val rootSummary = if (rootAvailable) "Root 已授权" else "Root 未确认"
@@ -289,10 +290,24 @@ internal object AgentPromptBuilder {
         if (hasGuiTools) {
             appendLine()
             appendLine("<gui>")
-            appendLine("- 默认调用 observe_screen 仅获取 UI 树；节点为空、目标无法唯一识别或依赖图像、地图、二维码等视觉内容时，再传 include_screenshot=true（保持 include_ui_tree=true 同步刷新，禁止把新截图与旧节点混用）。")
+            when {
+                visibleToolNames != null && "observe_screen" !in visibleToolNames ->
+                    appendLine("- 当前无法观察或操作屏幕，请用户检查 Eta 无障碍服务和工具开关。不要猜测界面或宣称操作成功。")
+                !config.supportsImageInput ->
+                    appendLine("- 当前模型只能读取 UI 节点，不能识别截图。无法定位目标时请用户切换视觉模型。")
+                else -> {
+                    appendLine("- 默认调用 observe_screen 获取 UI 树。空树可能已自动附图，先检查 screenshot.attached。还需要视觉信息时，传 include_screenshot=true，保持 include_ui_tree=true，禁止把新截图与旧节点混用。")
+                    appendLine("- 仅在 screenshot.attached=true 时按截图定位，坐标用 normalized（0–999）。若截图失败且节点不足，请停止并说明情况。")
+                }
+            }
             appendLine("- 点击优先用 tap_element 或 tap_area，输入文本直接用 type_text（中文与长文本直接传入，不经剪贴板）；用户明确要求发送消息时直接完成发送，不追加二次确认。")
             appendLine("- 成功动作返回的 after 已附带新界面与 observation_id；先读 after，screen_changed=false 时更换目标或方式，after 信息足够时直接续用其 observation_id，不要例行调用 observe_screen 或 wait。")
-            appendLine("- 跨应用任务默认在后台虚拟屏静默执行，仅在用户明确要求当面打开时设 display=main；后台到达付款、验证或安全页面时调用 present_to_user 交还用户。阶段完成后调用 release_gui；释放、用户接管或状态失配后先重新观察；无障碍不可用报错时动作未执行，不要改用坐标或 Shell 重放。")
+            if (canPresent) {
+                appendLine("- 跨应用任务默认在后台虚拟屏静默执行，仅在用户明确要求当面打开时设 display=main；后台到达付款、验证或安全页面时调用 present_to_user 交还用户。")
+            } else {
+                appendLine("- 应用在手机主屏前台打开。签到前先检查今日状态，操作后核实结果，不重复领取。遇到登录、验证码或付款，停止并请用户接管。")
+            }
+            appendLine("- 阶段完成后调用 release_gui；释放、用户接管或状态失配后先重新观察；无障碍不可用报错时动作未执行，不要改用坐标或 Shell 重放。")
             appendLine("</gui>")
         }
 

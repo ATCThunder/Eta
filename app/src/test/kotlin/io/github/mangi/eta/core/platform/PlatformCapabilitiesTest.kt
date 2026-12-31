@@ -79,6 +79,16 @@ class PlatformCapabilitiesTest {
     }
 
     @Test
+    fun nodeIdentityAndPerWindowCaptureHaveSeparateApiBoundaries() {
+        for (sdk in listOf(31, 32, 33, 34, 36)) {
+            val caps = capabilities(sdk)
+            assertEquals("API $sdk node identity", sdk >= 33, caps.supportsAccessibilityNodeUniqueId)
+            assertEquals("API $sdk directional scroll", sdk >= 34, caps.supportsDirectionalScroll)
+            assertEquals("API $sdk window capture", sdk >= 34, caps.supportsAccessibilityWindowScreenshot)
+        }
+    }
+
+    @Test
     fun appFunctionsAndLiveUpdatesRequireApi36() {
         for (sdk in listOf(31, 32, 33, 34)) {
             val caps = capabilities(sdk)

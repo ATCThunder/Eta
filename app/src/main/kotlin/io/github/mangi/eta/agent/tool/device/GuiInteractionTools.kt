@@ -34,6 +34,7 @@ internal class GuiInteractionTools(
     private val context: Context,
     private val logger: AgentLogger,
     private val deviceController: RootShellDeviceController,
+    private val allowClipboardFallback: Boolean,
     private val screenObservationProvider: (
         (AgentScreenObservationContract.Options) -> RootShellDeviceController.Observation
     )?,
@@ -346,8 +347,12 @@ internal class GuiInteractionTools(
                 if (args.optNullableInt("index") != null) {
                     return errorResult("INVALID_ARGUMENT", "append 只作用于当前输入焦点；要写入指定输入框请用 mode=replace")
                 }
-                // 长文本走选区插入加粘贴回退，比逐字键入更稳定。
-                if (text.length > TYPE_TEXT_INCREMENTAL_CHARS) pasteText(args) else deviceController.inputText(text, displayId)
+                // 核心档只用无障碍选区插入，目标拒绝写入时也不借用系统剪贴板。
+                if (allowClipboardFallback && text.length > TYPE_TEXT_INCREMENTAL_CHARS) {
+                    pasteText(args)
+                } else {
+                    deviceController.inputText(text, displayId)
+                }
             }
             else -> return errorResult("INVALID_ARGUMENT", "mode 只能是 replace 或 append")
         }

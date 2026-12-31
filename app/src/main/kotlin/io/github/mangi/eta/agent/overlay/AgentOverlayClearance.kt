@@ -3,6 +3,7 @@ package io.github.mangi.eta.agent.overlay
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.view.Choreographer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -28,6 +29,7 @@ internal object AgentOverlayClearance {
         fun scheduleCapsuleRestore(delayMs: Long)
 
         fun cancelRestore()
+        fun setHiddenForScreenshot(hidden: Boolean)
     }
 
     @Volatile
@@ -67,6 +69,26 @@ internal object AgentOverlayClearance {
         } finally {
             // 主线程按投递顺序执行：即使等待超时、避让晚于手势发生，这里的恢复也排在它之后。
             current.post { if (yielded.get()) current.scheduleCapsuleRestore(RESTORE_DELAY_MS) }
+        }
+    }
+
+    /** 整屏截图无法排除单独窗口。等隐藏状态提交一帧，再截图，超时或取消也要恢复。 */
+    fun <T> aroundDisplayScreenshot(capture: () -> T): T? {
+        val current = host ?: return capture()
+        if (Looper.myLooper() == Looper.getMainLooper()) return null
+        val ready = CountDownLatch(1)
+        return try {
+            current.post {
+                current.setHiddenForScreenshot(true)
+                val frames = Choreographer.getInstance()
+                frames.postFrameCallback { frames.postFrameCallback { ready.countDown() } }
+            }
+            if (ready.await(MAX_WAIT_MS, TimeUnit.MILLISECONDS) && current === host) capture() else null
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        } finally {
+            current.post { current.setHiddenForScreenshot(false) }
         }
     }
 

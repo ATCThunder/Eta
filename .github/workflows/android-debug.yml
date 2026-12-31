@@ -1,0 +1,105 @@
+name: Android Debug APK
+
+on:
+  push:
+    branches: [fix/android12-main-screen]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up build environment
+        uses: ./.github/actions/setup-build
+
+      - name: Test Android 12 compatibility, assemble Debug and run lint
+        shell: bash
+        run: |
+          ./gradlew --no-daemon --no-configuration-cache --continue --console=plain --stacktrace \
+            "-Peta.buildMetadata=${GITHUB_SHA::7}" \
+            :app:testDebugUnitTest \
+            --tests 'AccessibilityNodeIdentityTest' \
+            --tests 'AccessibilityPlatformCompatibilityTest' \
+            --tests 'AccessibilityWindowObservationTest' \
+            --tests 'AgentAccessibilityKeeperTest' \
+            --tests 'ScreenshotWindowPolicyTest' \
+            --tests 'GestureFallbackPolicyTest' \
+            --tests 'RootlessDeviceToolsTest' \
+            --tests 'TextEditPlannerTest' \
+            --tests 'ScreenObservationMetadataTest' \
+            --tests 'ScreenshotOutcomePolicyTest' \
+            --tests 'AgentMessageTransformsTest' \
+            --tests 'AgentModelClientLoopTest' \
+            --tests 'AgentPromptBuilderTest' \
+            --tests 'AgentScreenObservationContractTest' \
+            --tests 'AgentToolCatalogTest' \
+            --tests 'OpenAiResponsesProviderTest' \
+            --tests 'AgentOverlayVisibilityPolicyTest' \
+            --tests 'OverlayBackNavigationTest' \
+            --tests 'MainActivityLaunchRequestsTest' \
+            --tests 'EtaAssistantOverlayCompatibilityTest' \
+            --tests 'ScrollGestureContractTest' \
+            --tests 'AgentRuntimeToolProfileTest' \
+            --tests 'EntrySurfaceGuardTest' \
+            --tests 'GuiControlCoordinatorTest' \
+            --tests 'AgentRuntimeWireTest' \
+            --tests 'AgentLocalToolsPermissionTest' \
+            --tests 'AgentLocalToolsProfileTest' \
+            --tests 'AgentToolProfileTest' \
+            --tests 'AgentToolRequirementsTest' \
+            --tests 'ObservationReferencePolicyTest' \
+            --tests 'AppLaunchVerificationTest' \
+            --tests 'PlatformCapabilitiesTest' \
+            :app:assembleDebug :app:lintDebug
+
+      - name: Verify APK signature, Android 12 manifest and ABI
+        shell: bash
+        run: |
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/debug/Eta-v*.apk)
+          [[ ${#apks[@]} == 1 ]]
+          apk="${apks[0]}"
+          build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$build_tools/apksigner" verify --verbose --min-sdk-version 31 "$apk"
+          "$build_tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='io.github.mangi.eta.debug'" "$RUNNER_TEMP/badging.txt"
+          grep -Fx "sdkVersion:'31'" "$RUNNER_TEMP/badging.txt"
+          grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging.txt"
+          "$build_tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
+          grep -F 'io.github.mangi.eta.agent.accessibility.AgentAccessibilityService' "$RUNNER_TEMP/manifest.txt"
+          grep -F 'android.permission.BIND_ACCESSIBILITY_SERVICE' "$RUNNER_TEMP/manifest.txt"
+          sha256sum "$apk" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: Eta-debug-${{ github.sha }}
+          path: app/build/outputs/apk/debug/Eta-v*.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: android-debug-reports-${{ github.sha }}
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/*.xml
+            app/build/reports/lint-results-debug.*
+          if-no-files-found: warn
+          retention-days: 7

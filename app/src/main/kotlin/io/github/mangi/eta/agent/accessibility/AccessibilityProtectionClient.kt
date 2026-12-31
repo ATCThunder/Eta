@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -89,6 +90,10 @@ internal object AccessibilityProtectionClient {
         scheduler: Handler,
         onResult: (ControlResult) -> Unit,
     ) {
+        if (!PlatformCapabilities().supportsExtendedRuntime) {
+            onResult(ControlResult(ControlStatus.UNAVAILABLE, isEnabled(context)))
+            return
+        }
         val intent = Intent(action)
             .setPackage(AccessibilityProtectionProtocol.RECEIVER_PACKAGE)
             .putExtra(

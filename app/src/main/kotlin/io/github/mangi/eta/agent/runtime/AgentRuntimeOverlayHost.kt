@@ -137,7 +137,18 @@ internal class AgentRuntimeOverlayHost(
         )
     }
 
+    // 同一轮可能并发观察，最后一次截图结束后才能恢复浮层。仅在主线程读写。
+    private var pendingDisplayCaptures = 0
+    private val screenshotVisibility: Int
+        get() = if (pendingDisplayCaptures > 0) View.INVISIBLE else View.VISIBLE
     private val clearanceHost = object : AgentOverlayClearance.Host {
+        override fun setHiddenForScreenshot(hidden: Boolean) {
+            pendingDisplayCaptures += if (hidden) 1 else -1
+            capsuleView?.visibility = screenshotVisibility
+            touchProxyView?.visibility = screenshotVisibility
+            resultCardView?.visibility = screenshotVisibility
+        }
+
         override fun capsuleTouchBounds(): Rect? {
             if (capsuleView?.isAttachedToWindow != true) return null
             if (capsuleYielded.value) return null
@@ -391,6 +402,7 @@ internal class AgentRuntimeOverlayHost(
         installGlobalInsetsMonitor(stage)
         val stageLp = buildFullscreenStageLayoutParams()
         stage.keepScreenOn = isKeepScreenOn()
+        stage.visibility = screenshotVisibility
         val stageAdded = runCatching { wm.addView(stage, stageLp) }
         if (stageAdded.isFailure) {
             val failure = stageAdded.exceptionOrNull()
@@ -408,6 +420,7 @@ internal class AgentRuntimeOverlayHost(
         val proxy = createInvisibleTouchProxyView()
         gestureEngine.installOn(proxy)
         val proxyLp = buildTouchProxyLayoutParams()
+        proxy.visibility = screenshotVisibility
         val proxyAdded = runCatching { wm.addView(proxy, proxyLp) }
         if (proxyAdded.isFailure) {
             val failure = proxyAdded.exceptionOrNull()
@@ -462,6 +475,7 @@ internal class AgentRuntimeOverlayHost(
             return false
         }
         val lp = resultCardLayoutParams()
+        card.visibility = screenshotVisibility
         val cardAdded = runCatching { wm.addView(card, lp) }
         if (cardAdded.isFailure) {
             val failure = cardAdded.exceptionOrNull()

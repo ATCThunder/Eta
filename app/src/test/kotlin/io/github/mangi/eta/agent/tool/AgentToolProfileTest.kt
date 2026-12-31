@@ -18,13 +18,17 @@ class AgentToolProfileTest {
     }
 
     @Test
-    fun android12CoreProfileExposesOnlyContextSkillsAndMemoryTools() {
+    fun android12CoreProfileExposesMainDisplayToolsAlongsideContextSkillsAndMemory() {
         val tools = fullCatalog(AgentToolProfile.ANDROID12_CORE)
         val names = tools.names()
 
         assertEquals(
             setOf(
                 "get_current_context",
+                "search_apps", "launch_app", "observe_screen", "release_gui",
+                "tap", "tap_area", "tap_element", "long_press", "long_press_element",
+                "swipe", "scroll", "scroll_element", "type_text", "press_key",
+                "wait", "wait_for_text", "wait_for_package",
                 "skills_list",
                 "skills_read",
                 "skills_read_resource",
@@ -38,8 +42,8 @@ class AgentToolProfileTest {
         )
         listOf(
             "app_functions", "terminal", "terminal_job", "read_file", "browser_use",
-            "web_search", "fetch_url", "observe_screen", "release_gui", "launch_app",
-            "present_to_user", "open_uri", "tap", "mind_read", "mind_update",
+            "web_search", "fetch_url", "get_clipboard", "set_clipboard", "open_system_panel",
+            "present_to_user", "open_uri", "mind_read", "mind_update",
             "generate_image",
         ).forEach { name ->
             assertFalse("$name must be absent from core profile", name in names)
@@ -75,12 +79,44 @@ class AgentToolProfileTest {
         assertFalse("terminal" in projected)
         assertFalse("app_functions" in projected)
         assertFalse("browser_use" in projected)
-        assertFalse("observe_screen" in projected)
+        assertTrue("observe_screen" in projected)
+        assertFalse("present_to_user" in projected)
         assertEquals(
             "UNSUPPORTED_PLATFORM_FEATURE",
             coreCapabilities.unavailableCode("terminal"),
         )
     }
+
+    @Test
+    fun coreProjectionPreventsRootAndVirtualActionsWithoutMutatingTheExtendedCatalog() {
+        val full = fullCatalog(AgentToolProfile.HIGH_VERSION_EXTENDED)
+        val caps = AgentToolCapabilities(rootAvailable = true, toolProfile = AgentToolProfile.ANDROID12_CORE)
+        val core = caps.project(full)
+        assertFalse(core.properties("launch_app").has("display"))
+        assertTrue(full.properties("launch_app").has("display"))
+        assertFalse(core.properties("press_key").getJSONObject("button").getJSONArray("enum").toString().contains("PASTE"))
+        assertTrue(full.properties("press_key").getJSONObject("button").getJSONArray("enum").toString().contains("PASTE"))
+    }
+
+    @Test
+    fun disconnectedServiceHidesObservationsAndGesturesButAllowsRelease() {
+        val caps = AgentToolCapabilities(
+            rootAvailable = false,
+            accessibilityAvailable = false,
+            toolProfile = AgentToolProfile.ANDROID12_CORE,
+        )
+        val names = AgentToolCatalog.build(terminalTools = false, browserTools = false, capabilities = caps).names()
+        assertTrue(names.containsAll(listOf("search_apps", "launch_app", "release_gui")))
+        for (name in listOf("observe_screen", "tap", "swipe", "type_text", "press_key", "wait_for_text")) {
+            assertFalse(name in names)
+            assertEquals("ACCESSIBILITY_UNAVAILABLE", caps.unavailableCode(name))
+        }
+    }
+
+    private fun JSONArray.properties(name: String) =
+        (0 until length()).map { getJSONObject(it).getJSONObject("function") }
+            .single { it.getString("name") == name }
+            .getJSONObject("parameters").getJSONObject("properties")
 
     private fun fullCatalog(profile: AgentToolProfile): JSONArray = AgentToolCatalog.build(
         terminalTools = true,
