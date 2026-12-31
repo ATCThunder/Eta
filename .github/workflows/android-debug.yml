@@ -61,6 +61,7 @@ jobs:
             --tests 'OverlayBackNavigationTest' \
             --tests 'MainActivityLaunchRequestsTest' \
             --tests 'Android12StartupTest' \
+            --tests 'StorageAccessTest' \
             --tests 'StartupSplashTest' \
             --tests 'AgentExecutionServiceTest' \
             --tests 'ExecutionNotificationPermissionTest' \
@@ -105,6 +106,7 @@ jobs:
           "$build_tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep -F "package: name='io.github.mangi.eta.debug'" "$RUNNER_TEMP/badging.txt"
           grep -Fx "sdkVersion:'31'" "$RUNNER_TEMP/badging.txt"
+          grep -F "uses-permission: name='io.github.mangi.eta.debug.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'" "$RUNNER_TEMP/badging.txt"
           grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging.txt"
           "$build_tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
           grep -F 'io.github.mangi.eta.agent.accessibility.AgentAccessibilityService' "$RUNNER_TEMP/manifest.txt"

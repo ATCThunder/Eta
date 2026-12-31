@@ -1,7 +1,6 @@
 package io.github.mangi.eta.ui.screens.projects
 
 import android.net.Uri
-import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -50,6 +49,7 @@ import io.github.mangi.eta.agent.terminal.isLinuxPrivatePath
 import io.github.mangi.eta.agent.terminal.linux.SharedFolderMount
 import io.github.mangi.eta.agent.terminal.linux.SharedFolderMounts
 import io.github.mangi.eta.agent.terminal.linuxPathOf
+import io.github.mangi.eta.core.platform.hasAllFilesAccess
 import io.github.mangi.eta.data.repository.ProjectRepository
 import io.github.mangi.eta.ui.components.ChoiceChip
 import io.github.mangi.eta.ui.components.DirectoryBrowserDialog
@@ -237,7 +237,7 @@ internal fun ProjectWorkingDirSection(
                         PreviewText(stringResource(R.string.project_working_dir_linux_preview, linuxMapped), highlighted = true)
                     androidPath != null -> {
                         PreviewText(stringResource(R.string.project_working_dir_not_in_linux))
-                        if (TerminalRuntime.rootAvailable || Environment.isExternalStorageManager()) {
+                        if (TerminalRuntime.rootAvailable || hasAllFilesAccess()) {
                             ChoiceChip(
                                 text = stringResource(R.string.project_working_dir_add_mount),
                                 selected = false,

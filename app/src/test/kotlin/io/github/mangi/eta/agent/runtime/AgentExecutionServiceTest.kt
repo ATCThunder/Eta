@@ -86,6 +86,9 @@ class AgentExecutionServiceTest {
     @Test
     @Config(sdk = [31, 32])
     fun android12ForegroundUsesPlainStartForegroundOverloadWithoutPromotedExtras() {
+        // API 31/32 的 Robolectric 不自动授予 AndroidX 在合并清单中声明的应用签名权限。
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions("${app.packageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
         val controller = Robolectric.buildService(AgentExecutionService::class.java).create()
         try {
             val service = controller.get()

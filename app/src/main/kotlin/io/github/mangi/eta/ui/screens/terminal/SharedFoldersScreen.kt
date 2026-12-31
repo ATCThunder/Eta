@@ -3,7 +3,6 @@ package io.github.mangi.eta.ui.screens.terminal
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Environment
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +47,7 @@ import io.github.mangi.eta.agent.terminal.TerminalEnvironment
 import io.github.mangi.eta.agent.terminal.TerminalRuntime
 import io.github.mangi.eta.agent.terminal.runOneShotShell
 import io.github.mangi.eta.agent.terminal.shellQuote
+import io.github.mangi.eta.core.platform.hasAllFilesAccess
 import io.github.mangi.eta.ui.components.DialogActions
 import io.github.mangi.eta.ui.components.EtaMonospace
 import io.github.mangi.eta.ui.components.ScaffoldPage
@@ -96,7 +96,7 @@ internal fun SharedFoldersScreen(
     if (removeTarget != null) retainedRemoveTarget = removeTarget
     var notice by remember { mutableStateOf<String?>(null) }
     val publicAccessLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (Environment.isExternalStorageManager()) {
+        if (hasAllFilesAccess()) {
             pickerSession += 1
             showPicker = true
         } else {
@@ -117,7 +117,7 @@ internal fun SharedFoldersScreen(
     LaunchedEffect(Unit) { refreshSources(mounts) }
 
     val onAddMountClick: () -> Unit = {
-        if (TerminalRuntime.rootAvailable || Environment.isExternalStorageManager()) {
+        if (TerminalRuntime.rootAvailable || hasAllFilesAccess()) {
             pickerSession += 1
             showPicker = true
         } else {

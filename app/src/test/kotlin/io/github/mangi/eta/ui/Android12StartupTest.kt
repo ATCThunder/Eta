@@ -4,6 +4,7 @@ import android.os.Looper
 import android.view.ViewGroup
 import androidx.compose.ui.platform.ComposeView
 import io.github.mangi.eta.EtaApp
+import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeWire
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -12,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
@@ -20,6 +22,10 @@ import org.robolectric.annotation.Config
 class Android12StartupTest {
     @Test
     fun launcherAttachesChatContentWithOnlyTheCoreRuntime() {
+        // Robolectric 不会启动独立的运行进程，模拟此时尚未绑定到服务的冷启动。
+        shadowOf(RuntimeEnvironment.getApplication()).declareComponentUnbindable(
+            AgentRuntimeWire.serviceIntent().component,
+        )
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             val activity = controller.get()
