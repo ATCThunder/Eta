@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Android 12 使用纯色背景，只有支持 RuntimeShader 时才启用 Miuix 模糊。 -->
+    <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
+
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Android 17+（API 37）权限；低版本 PackageManager 忽略未知权限声明。 -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />

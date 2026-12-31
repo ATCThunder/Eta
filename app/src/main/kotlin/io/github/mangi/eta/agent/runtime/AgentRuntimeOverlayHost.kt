@@ -843,7 +843,7 @@ internal class AgentRuntimeOverlayHost(
     private fun registerResultCardBack(view: View) {
         unregisterResultCardBack()
         val resultRun = currentDisplayedRun()
-        val handler = OverlayBackDispatcher(view) { onDismissResult(resultRun) }
+        val handler = OverlayBackDispatcher(view, onBack = { onDismissResult(resultRun) })
         handler.register()
         resultCardBack = handler
     }

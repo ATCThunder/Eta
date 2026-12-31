@@ -136,7 +136,7 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
     private var windowManager: WindowManager? = null
     private var windowView: ComposeView? = null
     private var windowParams: WindowManager.LayoutParams? = null
-    private var detachingWindowView: View? = null
+    private var detachingWindowView: ComposeView? = null
     private var detachingAttachListener: View.OnAttachStateChangeListener? = null
     private val windowDetachCallbacks = mutableListOf<(Boolean) -> Unit>()
     private var backDispatcher: OverlayBackDispatcher? = null

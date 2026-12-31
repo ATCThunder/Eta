@@ -2,6 +2,7 @@ package io.github.mangi.eta.agent.accessibility
 
 import android.app.Application
 import android.graphics.Rect
+import android.os.Looper
 import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -71,7 +72,7 @@ class AccessibilityPlatformCompatibilityTest {
     @Test
     @Config(sdk = [31, 32, 33])
     @Suppress("DEPRECATION")
-    fun mainDisplayObservationPreservesNodesAndOnlyConsumesExclusionsForCapture() {
+    fun mainDisplayCheckInRemainsClickableWhenScreenshotIsExcluded() {
         withConnectedService { service ->
             val root = AccessibilityNodeInfo.obtain().apply {
                 packageName = "example.checkin"
@@ -81,6 +82,13 @@ class AccessibilityPlatformCompatibilityTest {
                 isEnabled = true
                 isClickable = true
                 setBoundsInScreen(Rect(10, 10, 100, 80))
+            }
+            val clicks = AtomicInteger()
+            shadowOf(root).setOnPerformActionListener { action, _ ->
+                if (action == AccessibilityNodeInfo.ACTION_CLICK) {
+                    clicks.incrementAndGet()
+                    true
+                } else false
             }
             val window = AccessibilityWindowInfo.obtain().also {
                 shadowOf(it).setType(AccessibilityWindowInfo.TYPE_APPLICATION)
@@ -119,6 +127,21 @@ class AccessibilityPlatformCompatibilityTest {
                 val result = JSONObject(blocked.content).getJSONObject("screenshot")
                 assertTrue(result.getBoolean("critical_window_missing"))
                 assertFalse(result.getBoolean("attached"))
+
+                val elements = requireNotNull(blocked.elementObservation)
+                val snapshot = requireNotNull(elements.accessibilitySnapshot)
+                val click = executor.submit<AgentAccessibilityService.NodeActionResult> {
+                    service.clickNode(snapshot, elements.nodes.single().index)
+                }
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+                while (!click.isDone && System.nanoTime() < deadline) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    Thread.sleep(1)
+                }
+                val action = click.get(1, TimeUnit.SECONDS)
+                assertTrue(action.code, action.ok)
+                assertEquals("ACTION_CLICK", action.method)
+                assertEquals(1, clicks.get())
             } finally {
                 executor.shutdownNow()
                 device.close()
