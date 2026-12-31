@@ -8,6 +8,11 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import io.github.mangi.eta.agent.device.RootShellDeviceController
 import io.github.mangi.eta.agent.device.ScrollDirection
+import io.github.mangi.eta.agent.model.provider.AgentModelClient
+import io.github.mangi.eta.agent.runtime.AgentRunController
+import io.github.mangi.eta.agent.runtime.GuiControlCoordinator
+import io.github.mangi.eta.agent.tool.AgentLocalTools
+import io.github.mangi.eta.agent.tool.AgentToolProfile
 import io.github.mangi.eta.core.AgentLogger
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -74,27 +79,8 @@ class AccessibilityPlatformCompatibilityTest {
     @Suppress("DEPRECATION")
     fun mainDisplayCheckInRemainsClickableWhenScreenshotIsExcluded() {
         withConnectedService { service ->
-            val root = AccessibilityNodeInfo.obtain().apply {
-                packageName = "example.checkin"
-                className = "android.widget.Button"
-                text = "今日签到"
-                isVisibleToUser = true
-                isEnabled = true
-                isClickable = true
-                setBoundsInScreen(Rect(10, 10, 100, 80))
-            }
             val clicks = AtomicInteger()
-            shadowOf(root).setOnPerformActionListener { action, _ ->
-                if (action == AccessibilityNodeInfo.ACTION_CLICK) {
-                    clicks.incrementAndGet()
-                    true
-                } else false
-            }
-            val window = AccessibilityWindowInfo.obtain().also {
-                shadowOf(it).setType(AccessibilityWindowInfo.TYPE_APPLICATION)
-                shadowOf(it).setRoot(root)
-            }
-            shadowOf(service).setWindowsOnDisplay(0, listOf(window))
+            showCheckInWindow(service, "今日签到") { clicks.incrementAndGet() }
             val reads = AtomicInteger()
             val device = RootShellDeviceController(
                 NoOpLogger,
@@ -241,6 +227,90 @@ class AccessibilityPlatformCompatibilityTest {
         assertTrue(AccessibilityProtectionClient.isEnabled(context))
         Settings.Global.putInt(context.contentResolver, AccessibilityProtectionProtocol.SETTING_NAME, 0)
         assertFalse(AccessibilityProtectionClient.isEnabled(context))
+    }
+
+    @Test
+    @Config(sdk = [31, 32, 33])
+    fun checkInToolsReadConfirmationRejectStaleTapAndReleaseControl() {
+        withConnectedService { service ->
+            val clicks = AtomicInteger()
+            showCheckInWindow(service, "今日签到") {
+                clicks.incrementAndGet()
+                showCheckInWindow(service, "今日已签到")
+            }
+            val coordinator = GuiControlCoordinator()
+            val executor = Executors.newSingleThreadExecutor()
+            try {
+                AgentLocalTools(
+                    context = service.applicationContext,
+                    logger = NoOpLogger,
+                    guiControl = coordinator.openRun("check-in", AgentRunController()),
+                    toolProfile = AgentToolProfile.ANDROID12_CORE,
+                    rootAvailable = { error("unexpected root probe") },
+                    isToolEnabled = { true },
+                    screenshotExcludedPackages = { error("a readable button needs no screenshot") },
+                ).use { tools ->
+                    fun execute(name: String, args: JSONObject = JSONObject()): JSONObject {
+                        val call = AgentModelClient.ToolCall("test-$name", name, args.toString())
+                        val pending = executor.submit<AgentModelClient.ToolResult> { tools.execute(call) }
+                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                        while (!pending.isDone && System.nanoTime() < deadline) {
+                            // 让主线程处理节点操作，同时推进动作后等待界面稳定使用的虚拟时钟。
+                            shadowOf(Looper.getMainLooper()).idleFor(5, TimeUnit.MILLISECONDS)
+                            Thread.sleep(2)
+                        }
+                        val result = pending.get(1, TimeUnit.SECONDS)
+                        assertTrue(result.images.isEmpty())
+                        return JSONObject(result.content)
+                    }
+
+                    val before = execute("observe_screen")
+                    assertEquals("check-in", coordinator.state.value.ownerRunId)
+                    val button = before.getJSONArray("ui_nodes").getJSONObject(0)
+                    assertEquals("今日签到", button.getString("text"))
+                    val target = JSONObject()
+                        .put("observation_id", before.getString("observation_id"))
+                        .put("index", button.getInt("index"))
+                    val tap = execute("tap_element", target)
+                    assertTrue(tap.optString("code"), tap.getBoolean("ok"))
+                    assertEquals("ACTION_CLICK", tap.getString("method"))
+                    val after = tap.getJSONObject("after")
+                    assertTrue(after.getBoolean("screen_changed"))
+                    assertEquals("今日已签到", after.getJSONArray("ui_nodes").getJSONObject(0).getString("text"))
+                    assertEquals("STALE_OBSERVATION", execute("tap_element", target).getString("code"))
+                    assertEquals(1, clicks.get())
+                    assertTrue(execute("release_gui").getBoolean("ok"))
+                    assertNull(coordinator.state.value.ownerRunId)
+                    assertFalse(tools.isExtensionRuntimeInitialized)
+                }
+            } finally {
+                executor.shutdownNow()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showCheckInWindow(service: AgentAccessibilityService, label: String, onClick: (() -> Unit)? = null) {
+        val root = AccessibilityNodeInfo.obtain().apply {
+            packageName = "example.checkin"
+            className = "android.widget.Button"
+            text = label
+            isVisibleToUser = true
+            isEnabled = true
+            isClickable = onClick != null
+            setBoundsInScreen(Rect(10, 10, 100, 80))
+        }
+        shadowOf(root).setOnPerformActionListener { action, _ ->
+            if (action == AccessibilityNodeInfo.ACTION_CLICK && onClick != null) {
+                onClick()
+                true
+            } else false
+        }
+        val window = AccessibilityWindowInfo.obtain().also {
+            shadowOf(it).setType(AccessibilityWindowInfo.TYPE_APPLICATION)
+            shadowOf(it).setRoot(root)
+        }
+        shadowOf(service).setWindowsOnDisplay(0, listOf(window))
     }
 
     private inline fun withConnectedService(block: (AgentAccessibilityService) -> Unit) {

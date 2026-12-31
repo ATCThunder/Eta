@@ -60,6 +60,10 @@ jobs:
             --tests 'AgentOverlayVisibilityPolicyTest' \
             --tests 'OverlayBackNavigationTest' \
             --tests 'MainActivityLaunchRequestsTest' \
+            --tests 'Android12StartupTest' \
+            --tests 'StartupSplashTest' \
+            --tests 'AgentExecutionServiceTest' \
+            --tests 'ExecutionNotificationPermissionTest' \
             --tests 'EtaAssistantOverlayCompatibilityTest' \
             --tests 'ScrollGestureContractTest' \
             --tests 'AgentRuntimeToolProfileTest' \
