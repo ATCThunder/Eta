@@ -28,6 +28,7 @@ jobs:
       - name: Test Android 12 compatibility, assemble Debug and run lint
         shell: bash
         run: |
+          set -o pipefail
           ./gradlew --no-daemon --no-configuration-cache --continue --console=plain --stacktrace \
             "-Peta.buildMetadata=${GITHUB_SHA::7}" \
             :app:testDebugUnitTest \
@@ -63,7 +64,21 @@ jobs:
             --tests 'ObservationReferencePolicyTest' \
             --tests 'AppLaunchVerificationTest' \
             --tests 'PlatformCapabilitiesTest' \
-            :app:assembleDebug :app:lintDebug
+            :app:assembleDebug :app:lintDebug 2>&1 | tee "$RUNNER_TEMP/eta-build.log"
+
+      - name: Annotate build failures
+        if: failure()
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/eta-build.log"
+          [[ -f "$log" ]] || exit 0
+          # Keep the first compiler and Gradle diagnostics visible on the commit.
+          awk '/^e: |: error: |: Error: | FAILED$|^Execution failed for task|^> [^T]|^FAILURE:|^Caused by:/ {
+            sub(/^e: file:\/\/\//, "/")
+            gsub(/%/, "%25")
+            print "::error::" substr($0, 1, 350)
+            if (++n == 35) exit
+          }' "$log"
 
       - name: Verify APK signature, Android 12 manifest and ABI
         shell: bash
@@ -81,14 +96,17 @@ jobs:
           "$build_tools/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/manifest.txt"
           grep -F 'io.github.mangi.eta.agent.accessibility.AgentAccessibilityService' "$RUNNER_TEMP/manifest.txt"
           grep -F 'android.permission.BIND_ACCESSIBILITY_SERVICE' "$RUNNER_TEMP/manifest.txt"
-          sha256sum "$apk" >> "$GITHUB_STEP_SUMMARY"
+          (cd "$(dirname "$apk")" && sha256sum "$(basename "$apk")" > SHA256SUMS)
+          cat "$(dirname "$apk")/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: Eta-debug-${{ github.sha }}
-          path: app/build/outputs/apk/debug/Eta-v*.apk
-          archive: false
+          path: |
+            app/build/outputs/apk/debug/Eta-v*.apk
+            app/build/outputs/apk/debug/SHA256SUMS
+          compression-level: 0
           if-no-files-found: error
           retention-days: 14
 

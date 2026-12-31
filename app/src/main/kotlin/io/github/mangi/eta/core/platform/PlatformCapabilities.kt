@@ -27,6 +27,8 @@ internal enum class UnsupportedFeature(val requiredApiLevel: Int) {
     SKILLS_CORE(PlatformApiLevel.ANDROID_12),
     TEXT_OVERLAY_ASSISTANT(PlatformApiLevel.ANDROID_12),
     MEMORY_CORE(PlatformApiLevel.ANDROID_12),
+    APP_LOCALES(PlatformApiLevel.ANDROID_13),
+    ASSISTANT_WAVE(PlatformApiLevel.ANDROID_13),
     ACCESSIBILITY_NODE_UNIQUE_ID(PlatformApiLevel.ANDROID_13),
     ACCESSIBILITY_DIRECTIONAL_SCROLL(PlatformApiLevel.ANDROID_14),
     ACCESSIBILITY_WINDOW_SCREENSHOT(PlatformApiLevel.ANDROID_14),
@@ -102,6 +104,10 @@ internal class PlatformCapabilities(
 
     /** Android 12 核心档（API 31+）：聊天、Skills、文本悬浮助手与本地记忆。 */
     val supportsAndroid12Core: Boolean get() = sdkInt >= PlatformApiLevel.ANDROID_12
+    @get:androidx.annotation.ChecksSdkIntAtLeast(api = PlatformApiLevel.ANDROID_13)
+    val supportsAppLocales: Boolean get() = sdkInt >= UnsupportedFeature.APP_LOCALES.requiredApiLevel
+    @get:androidx.annotation.ChecksSdkIntAtLeast(api = PlatformApiLevel.ANDROID_13)
+    val supportsAssistantWave: Boolean get() = sdkInt >= UnsupportedFeature.ASSISTANT_WAVE.requiredApiLevel
     @get:androidx.annotation.ChecksSdkIntAtLeast(api = PlatformApiLevel.ANDROID_13)
     val supportsAccessibilityNodeUniqueId: Boolean get() = sdkInt >= UnsupportedFeature.ACCESSIBILITY_NODE_UNIQUE_ID.requiredApiLevel
     @get:androidx.annotation.ChecksSdkIntAtLeast(api = PlatformApiLevel.ANDROID_14)

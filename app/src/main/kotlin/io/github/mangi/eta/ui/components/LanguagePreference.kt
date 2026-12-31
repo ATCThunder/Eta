@@ -1,6 +1,7 @@
 package io.github.mangi.eta.ui.components
 
 import android.os.LocaleList
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -14,6 +15,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.mangi.eta.R
+import io.github.mangi.eta.core.platform.PlatformApiLevel
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import io.github.mangi.eta.data.repository.LanguageSettingsRepository
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 
@@ -21,6 +24,18 @@ import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 internal fun LanguagePreference(
     summary: String? = null,
     startAction: (@Composable () -> Unit)? = null,
+) {
+    // Android 12 follows the system locale and has no per-app language service.
+    if (PlatformCapabilities().supportsAppLocales) {
+        AppLanguagePreference(summary, startAction)
+    }
+}
+
+@RequiresApi(PlatformApiLevel.ANDROID_13)
+@Composable
+private fun AppLanguagePreference(
+    summary: String?,
+    startAction: (@Composable () -> Unit)?,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current

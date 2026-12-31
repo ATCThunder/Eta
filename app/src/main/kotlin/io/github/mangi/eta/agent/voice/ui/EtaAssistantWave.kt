@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
 import android.graphics.RuntimeShader
 import android.graphics.Shader
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -28,6 +29,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.mangi.eta.core.AndroidAgentLogger
+import io.github.mangi.eta.core.platform.PlatformApiLevel
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -43,6 +46,14 @@ internal fun EtaAssistantWave(
     level: () -> Float,
     modifier: Modifier = Modifier,
 ) {
+    if (PlatformCapabilities().supportsAssistantWave) {
+        AssistantShaderWave(active, level, modifier)
+    }
+}
+
+@RequiresApi(PlatformApiLevel.ANDROID_13)
+@Composable
+private fun AssistantShaderWave(active: Boolean, level: () -> Float, modifier: Modifier) {
     val context = LocalContext.current
     val currentLevel by rememberUpdatedState(level)
     val effect by produceState<EtaWaveEffect?>(null) {
@@ -122,6 +133,7 @@ internal fun EtaAssistantWave(
 }
 
 /** 只播放打包资源中的数值轨道，不执行资源里的脚本。 */
+@RequiresApi(PlatformApiLevel.ANDROID_13)
 internal class EtaWaveEffect(context: Context) {
     private val data = context.assets.open("assistant/wave.json").bufferedReader().use { JSONObject(it.readText()) }
     private val shader = RuntimeShader(context.assets.open("assistant/wave.agsl").bufferedReader().use { it.readText() })

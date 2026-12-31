@@ -34,6 +34,16 @@ class PlatformCapabilitiesTest {
     }
 
     @Test
+    fun android12UsesSystemLanguageAndSkipsTheShaderWave() {
+        for (sdk in listOf(31, 32, 33, 34)) {
+            val caps = capabilities(sdk)
+            assertTrue(caps.supportsTextOverlayAssistant)
+            assertEquals("API $sdk app language", sdk >= 33, caps.supportsAppLocales)
+            assertEquals("API $sdk shader wave", sdk >= 33, caps.supportsAssistantWave)
+        }
+    }
+
+    @Test
     fun notificationPermissionAndPredictiveBackRequireApi33() {
         assertFalse(capabilities(31).supportsNotificationRuntimePermission)
         assertFalse(capabilities(31).supportsPredictiveBack)

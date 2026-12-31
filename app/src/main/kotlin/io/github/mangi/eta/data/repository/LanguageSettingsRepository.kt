@@ -4,8 +4,11 @@ import android.app.LocaleConfig
 import android.app.LocaleManager
 import android.content.Context
 import android.os.LocaleList
+import androidx.annotation.RequiresApi
+import io.github.mangi.eta.core.platform.PlatformApiLevel
 import java.util.Locale
 
+@RequiresApi(PlatformApiLevel.ANDROID_13)
 class LanguageSettingsRepository(context: Context) {
     private val localeManager = requireNotNull(
         context.applicationContext.getSystemService(LocaleManager::class.java),
