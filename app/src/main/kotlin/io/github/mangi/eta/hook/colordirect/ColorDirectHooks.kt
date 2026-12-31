@@ -1,5 +1,7 @@
 package io.github.mangi.eta.hook.colordirect
 
+import androidx.annotation.RequiresApi
+import io.github.mangi.eta.core.platform.PlatformApiLevel
 import io.github.mangi.eta.hook.support.HookSupport
 import io.github.mangi.eta.hook.support.DexKitTargets
 import io.github.mangi.eta.hook.support.HookInstallation
@@ -19,6 +21,7 @@ import io.github.libxposed.api.XposedModule
 import org.json.JSONObject
 import java.io.File
 
+@RequiresApi(PlatformApiLevel.ANDROID_14)
 internal object ColorDirectHooks {
     private const val SOURCE = "ColorDirectActivity"
     private const val DIRECT_EXT_FINGER_TRIGGER = "fingerTrigger"

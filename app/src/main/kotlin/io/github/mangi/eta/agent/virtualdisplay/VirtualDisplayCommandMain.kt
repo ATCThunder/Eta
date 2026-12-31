@@ -7,7 +7,10 @@ import android.os.Looper
 import android.os.Process
 import android.view.Display
 import android.view.Surface
+import androidx.annotation.RequiresApi
 import io.github.mangi.eta.agent.accessibility.AccessibilityProtectionProtocol
+import io.github.mangi.eta.core.platform.PlatformApiLevel
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.UUID
@@ -85,6 +88,10 @@ internal object VirtualDisplayCommandMain {
                 println(RESULT_PREFIX + JSONObject().put("ok", false).put("code", "ROOT_REQUIRED"))
                 exitProcess(1)
             }
+            if (!PlatformCapabilities().supportsExtendedRuntime) {
+                println(RESULT_PREFIX + JSONObject().put("ok", false).put("code", "UNSUPPORTED_PLATFORM_FEATURE"))
+                exitProcess(1)
+            }
             exemptHiddenApis()
             if (Looper.getMainLooper() == null) Looper.prepareMainLooper()
             val reader = BufferedReader(InputStreamReader(System.`in`, Charsets.UTF_8))
@@ -114,6 +121,7 @@ internal object VirtualDisplayCommandMain {
         }
     }
 
+    @RequiresApi(PlatformApiLevel.ANDROID_14)
     private fun holdVirtualDisplay(request: JSONObject, reader: BufferedReader) {
         val userId = request.optInt("user_id", 0)
         val token = request.optString("surface_token")
@@ -288,6 +296,7 @@ internal object VirtualDisplayCommandMain {
         }
     }
 
+    @RequiresApi(PlatformApiLevel.ANDROID_14)
     private fun acquireSurfaceFromApp(userId: Int, surfaceToken: String): Surface? {
         val activityManager = Class.forName("android.app.ActivityManager")
             .getMethod("getService")
@@ -348,6 +357,7 @@ internal object VirtualDisplayCommandMain {
     }
 
     @android.annotation.SuppressLint("WrongConstant")
+    @RequiresApi(PlatformApiLevel.ANDROID_14)
     private fun createTrustedVirtualDisplay(
         surface: Surface,
         width: Int,

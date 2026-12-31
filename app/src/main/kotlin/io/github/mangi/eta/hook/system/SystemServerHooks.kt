@@ -1,11 +1,14 @@
 package io.github.mangi.eta.hook.system
 
+import androidx.annotation.RequiresApi
+import io.github.mangi.eta.core.platform.PlatformApiLevel
 import io.github.mangi.eta.hook.hyperos.HyperOsPowerHooks
 import io.github.mangi.eta.hook.support.HookInstallation
 import io.github.mangi.eta.core.ModuleLogger
 
 import io.github.libxposed.api.XposedModule
 
+@RequiresApi(PlatformApiLevel.ANDROID_14)
 internal object SystemServerHooks {
 
     fun install(

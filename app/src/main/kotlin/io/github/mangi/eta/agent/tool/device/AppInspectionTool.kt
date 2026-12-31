@@ -24,9 +24,10 @@ internal class AppInspectionTool(private val context: Context) {
         }
         val manager = context.packageManager
         val info = try {
-            manager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(
-                (PackageManager.GET_PERMISSIONS or PackageManager.MATCH_DISABLED_COMPONENTS).toLong(),
-            ))
+            manager.getPackageInfo(
+                packageName,
+                PackageManager.GET_PERMISSIONS or PackageManager.MATCH_DISABLED_COMPONENTS,
+            )
         } catch (_: PackageManager.NameNotFoundException) {
             val allVisible = context.checkSelfPermission(Manifest.permission.QUERY_ALL_PACKAGES) == PackageManager.PERMISSION_GRANTED
             return DeviceToolContract.failure(

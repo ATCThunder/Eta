@@ -16,6 +16,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -1033,6 +1034,7 @@ internal class AgentRuntimeOverlayHost(
 
 /** 系统返回回调策略：Android 13+ 走 OnBackInvoked，Android 12 走窗口按键回退。 */
 internal object OverlayBackPolicies {
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.TIRAMISU)
     fun shouldUseSystemBackDispatcher(sdkInt: Int): Boolean =
         PlatformCapabilities { sdkInt }.supportsPredictiveBack
 

@@ -2,6 +2,8 @@ package io.github.mangi.eta.hook.system
 
 import android.content.Context
 import android.os.Handler
+import androidx.annotation.RequiresApi
+import io.github.mangi.eta.core.platform.PlatformApiLevel
 import io.github.mangi.eta.hook.support.HookInstallation
 import io.github.mangi.eta.hook.support.HookRegistrar
 import io.github.mangi.eta.hook.support.HookSupport
@@ -15,6 +17,7 @@ import io.github.libxposed.api.XposedModule
  * 当前 ColorOS 16 目标已由 contextual_search 启动链路验证
  * SystemServer.startOtherServices(TimingsTraceAndSlog) 的类名、签名与调用时机。
  */
+@RequiresApi(PlatformApiLevel.ANDROID_14)
 internal object AccessibilityProtectionHooks {
     @Volatile
     private var enforcer: AccessibilityServiceEnforcer? = null

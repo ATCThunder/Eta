@@ -418,7 +418,8 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private fun resolveScrollSignal(event: AccessibilityEvent): ScrollSignal? {
         val source = try {
-            event.getSource(0)
+            // API 33 之前只有无参入口，仍可按事件来源验证实际滚动。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) event.getSource(0) else event.source
         } catch (error: RuntimeException) {
             AndroidAgentLogger.warnThrottled("scroll_event_source") {
                 "Agent accessibility action=resolve_scroll_event " +

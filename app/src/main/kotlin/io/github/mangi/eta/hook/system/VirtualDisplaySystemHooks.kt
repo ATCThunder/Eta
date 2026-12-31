@@ -3,9 +3,11 @@ package io.github.mangi.eta.hook.system
 import android.hardware.display.VirtualDisplayConfig
 import android.os.Binder
 import android.view.Display
+import androidx.annotation.RequiresApi
 import io.github.libxposed.api.XposedModule
 import io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy
 import io.github.mangi.eta.config.Prefs
+import io.github.mangi.eta.core.platform.PlatformApiLevel
 import io.github.mangi.eta.hook.support.HookInstallation
 import io.github.mangi.eta.hook.support.HookRegistrar
 import io.github.mangi.eta.hook.support.HookSupport
@@ -19,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * 严格限制调用方包名与虚拟屏名称（EtaAgentVirtualDisplay），不对其他应用开放权限。
  */
+@RequiresApi(PlatformApiLevel.ANDROID_14)
 internal object VirtualDisplaySystemHooks {
 
     private const val DMS_CLASS = "com.android.server.display.DisplayManagerService"

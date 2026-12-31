@@ -17,6 +17,7 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.Display
 import android.view.WindowManager
+import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.scale
 import io.github.mangi.eta.EtaApp
@@ -26,6 +27,8 @@ import io.github.mangi.eta.agent.device.DeviceToolContract
 import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.agent.terminal.ShellProcessSupervisor
 import io.github.mangi.eta.core.AndroidAgentLogger
+import io.github.mangi.eta.core.platform.PlatformApiLevel
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import io.github.mangi.eta.core.safeLogType
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -91,6 +94,7 @@ internal object VirtualDisplayController {
         context: Context,
         rootAvailable: () -> Boolean = { RootAccess.isGranted },
     ): Int? {
+        if (!PlatformCapabilities().supportsExtendedRuntime) return null
         val appContext = context.applicationContext
         val manager = appContext.getSystemService(DisplayManager::class.java) ?: return null
         // 创建可包含 Binder 与 Root 等待；发布状态和释放不等待这把创建锁。
@@ -683,6 +687,7 @@ internal object VirtualDisplayController {
     }
 
     @android.annotation.SuppressLint("WrongConstant")
+    @RequiresApi(PlatformApiLevel.ANDROID_14)
     private fun tryCreateInProcessVirtualDisplay(
         appContext: Context,
         surface: android.view.Surface,

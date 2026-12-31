@@ -11,6 +11,7 @@ import io.github.mangi.eta.agent.terminal.linuxPathOf
 import io.github.mangi.eta.agent.terminal.linux.SharedFolderMounts
 import io.github.mangi.eta.agent.terminal.runOneShotShell
 import io.github.mangi.eta.agent.terminal.shellQuote
+import io.github.mangi.eta.core.readAtMostBytes
 import io.github.mangi.eta.data.db.EtaDatabase
 import io.github.mangi.eta.data.model.Project
 import io.github.mangi.eta.data.model.ProjectWorkingDirKind
@@ -187,7 +188,7 @@ internal object ProjectInstructionLoader {
         val sb = StringBuilder()
         var truncated = false
         file.inputStream().use { raw ->
-            val bounded = raw.readNBytes(MAX_GUIDE_BYTES + 1)
+            val bounded = raw.readAtMostBytes(MAX_GUIDE_BYTES + 1)
             val bytesToDecode = if (bounded.size > MAX_GUIDE_BYTES) {
                 truncated = true
                 bounded.copyOf(MAX_GUIDE_BYTES)

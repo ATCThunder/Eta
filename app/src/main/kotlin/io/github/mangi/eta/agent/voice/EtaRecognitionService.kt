@@ -7,7 +7,9 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognitionService
 import android.speech.SpeechRecognizer
+import androidx.annotation.RequiresApi
 import io.github.mangi.eta.agent.voice.asr.SystemSpeechRecognizer
+import io.github.mangi.eta.core.platform.PlatformApiLevel
 
 /**
  * Android 助理角色要求声明识别服务。Eta 自身只使用在线语音识别；若系统调用该兼容入口，则委托给外部 ASR。
@@ -111,15 +113,18 @@ class EtaRecognitionService : RecognitionService() {
 
         override fun onEvent(eventType: Int, params: Bundle) = Unit
 
+        @RequiresApi(PlatformApiLevel.ANDROID_13)
         override fun onSegmentResults(segmentResults: Bundle) {
             runCatching { callback.segmentResults(segmentResults) }
         }
 
+        @RequiresApi(PlatformApiLevel.ANDROID_13)
         override fun onEndOfSegmentedSession() {
             runCatching { callback.endOfSegmentedSession() }
             releaseRecognizer(callback)
         }
 
+        @RequiresApi(PlatformApiLevel.ANDROID_14)
         override fun onLanguageDetection(results: Bundle) {
             runCatching { callback.languageDetection(results) }
         }

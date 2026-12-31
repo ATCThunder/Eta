@@ -34,6 +34,15 @@ jobs:
             :app:testDebugUnitTest \
             --tests 'AccessibilityNodeIdentityTest' \
             --tests 'AccessibilityPlatformCompatibilityTest' \
+            --tests 'AccessibilityServiceEnforcerTest' \
+            --tests 'AppInspectionToolTest' \
+            --tests 'DeviceStateMutationsTest' \
+            --tests 'BoundedInputTest' \
+            --tests 'ProjectRunContextTest' \
+            --tests 'DexKitNativeLibraryFileTest' \
+            --tests 'SystemSpeechRecognizerTest' \
+            --tests 'VirtualDisplaySessionStateTest' \
+            --tests 'VirtualDisplayTaskMoverTest' \
             --tests 'AccessibilityWindowObservationTest' \
             --tests 'AgentAccessibilityKeeperTest' \
             --tests 'ScreenshotWindowPolicyTest' \

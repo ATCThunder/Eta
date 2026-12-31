@@ -15,9 +15,11 @@ import android.os.Handler
 import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
+import androidx.annotation.RequiresApi
 import io.github.mangi.eta.BuildConfig
 import io.github.mangi.eta.agent.accessibility.AccessibilityProtectionProtocol
 import io.github.mangi.eta.core.ModuleLogger
+import io.github.mangi.eta.core.platform.PlatformApiLevel
 import io.github.mangi.eta.core.safeLogType
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -27,6 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 保护默认关闭；开启后只维护 owner 用户中的 Eta 组件与总开关，始终保留其他服务。
  * 所有工作复用 Android 的 BackgroundThread，不创建额外线程，也不做周期轮询。
  */
+@RequiresApi(PlatformApiLevel.ANDROID_14)
 internal class AccessibilityServiceEnforcer(
     private val handler: Handler,
     private val logger: ModuleLogger,

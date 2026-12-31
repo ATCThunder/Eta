@@ -6,6 +6,7 @@ import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import io.github.mangi.eta.config.Prefs
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import io.github.mangi.eta.hook.support.HookInstallation
 import io.github.mangi.eta.core.ModuleConfig
 import io.github.mangi.eta.core.ModuleLogger
@@ -28,7 +29,7 @@ class ModuleMain : XposedModule() {
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         currentProcessName = param.processName
-        if (!shouldKeepLifecycleCallbacks(param)) {
+        if (!PlatformCapabilities().supportsExtendedRuntime || !shouldKeepLifecycleCallbacks(param)) {
             detach()
             return
         }
@@ -48,10 +49,12 @@ class ModuleMain : XposedModule() {
     }
 
     override fun onSystemServerStarting(param: SystemServerStartingParam) {
+        if (!PlatformCapabilities().supportsExtendedRuntime) return
         recordInstallation(SystemServerHooks.install(this, logger, param.classLoader))
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
+        if (!PlatformCapabilities().supportsExtendedRuntime) return
         when (param.packageName) {
             in ModuleConfig.XIAOMI_LAUNCHER_PACKAGES -> {
                 if (param.isFirstPackage && currentProcessName == param.packageName) {

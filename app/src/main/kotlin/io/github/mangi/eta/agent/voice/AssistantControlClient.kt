@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import io.github.mangi.eta.config.AssistantControlProtocol
 import io.github.mangi.eta.config.PowerAssistantTarget
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 
 /**
  * 将设置页已提交的电源键助理目标与自动接管开关实时推送到 system_server，
@@ -28,6 +29,10 @@ internal object AssistantControlClient {
         autoConfig: Boolean,
         onResult: ((SyncStatus) -> Unit)? = null,
     ) {
+        if (!PlatformCapabilities().supportsExtendedRuntime) {
+            if (onResult != null) mainHandler.post { onResult(SyncStatus.UNAVAILABLE) }
+            return
+        }
         val appContext = context.applicationContext
         val intent = Intent(AssistantControlProtocol.ACTION_SYNC_SELECTION)
             .setPackage(AssistantControlProtocol.RECEIVER_PACKAGE)

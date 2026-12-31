@@ -67,6 +67,7 @@ import io.github.mangi.eta.agent.device.BoundedRootCommandExecutor
 import io.github.mangi.eta.agent.device.DeviceLocationProvider
 import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.agent.terminal.shellQuote
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import io.github.mangi.eta.ui.screens.scheduled.ScheduledTaskDetailScreen
 import io.github.mangi.eta.ui.screens.scheduled.ScheduledTaskEditorScreen
 import io.github.mangi.eta.ui.screens.scheduled.ScheduledTasksScreen
@@ -1065,10 +1066,15 @@ fun AgentAppRoot(
             )
         }
         secondaryEntry<AppRoute.McpServerHost>(swipeDismiss, showTopBarBackButton) {
-            McpServerHostScreen(
-                onNavigate = onPush,
-                onBack = onPop,
-            )
+            if (PlatformCapabilities().supportsExtendedRuntime) {
+                McpServerHostScreen(
+                    onNavigate = onPush,
+                    onBack = onPop,
+                )
+            } else {
+                // 旧系统无法保护此页的敏感内容，拒绝从外部请求或已保存的路由进入。
+                LaunchedEffect(Unit) { onPop() }
+            }
         }
         secondaryEntry<AppRoute.McpServerCalls>(swipeDismiss, showTopBarBackButton) {
             McpServerCallsScreen(onBack = onPop)

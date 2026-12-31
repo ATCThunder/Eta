@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Toast
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +52,7 @@ import io.github.mangi.eta.agent.mcp.server.McpServerConfirmation
 import io.github.mangi.eta.agent.mcp.server.McpServerHostSettings
 import io.github.mangi.eta.agent.mcp.server.McpServerHostSettingsRepository
 import io.github.mangi.eta.agent.mcp.server.McpServerToolBridge
+import io.github.mangi.eta.core.platform.PlatformApiLevel
 import io.github.mangi.eta.ui.app.rememberLocalNetworkPermissionRequest
 import io.github.mangi.eta.ui.components.DialogActions
 import io.github.mangi.eta.ui.components.ScaffoldPage
@@ -101,6 +103,7 @@ internal object McpHostTouchGuard {
 
 /** 让外部 AI Agent 通过 MCP 调用 Eta 能力的设置页。 */
 @Composable
+@RequiresApi(PlatformApiLevel.ANDROID_14)
 internal fun McpServerHostScreen(
     onNavigate: (AppRoute) -> Unit,
     onBack: () -> Unit,

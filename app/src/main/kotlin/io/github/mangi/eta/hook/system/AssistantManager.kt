@@ -1,5 +1,6 @@
 package io.github.mangi.eta.hook.system
 
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import io.github.mangi.eta.hook.support.HookSupport
 import io.github.mangi.eta.core.AssistantContextFlags
 import io.github.mangi.eta.hook.support.HookInstallation
@@ -1172,6 +1173,7 @@ internal object AssistantManager {
         if (!controlReceiverRegistered.compareAndSet(false, true)) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(receiverContext: Context, intent: Intent) {
+                if (!PlatformCapabilities().supportsExtendedRuntime) return
                 val senderUid = sentFromUid
                 val ordered = isOrderedBroadcast
                 val action = intent.action
@@ -1297,6 +1299,7 @@ internal object AssistantManager {
     }
 
     private fun resolveTrustedEtaUid(context: Context): Int? {
+        if (!PlatformCapabilities().supportsExtendedRuntime) return null
         val directBootFlags = PackageManager.MATCH_DIRECT_BOOT_AWARE.toLong() or
             PackageManager.MATCH_DIRECT_BOOT_UNAWARE.toLong()
         val appInfo = runCatching {
