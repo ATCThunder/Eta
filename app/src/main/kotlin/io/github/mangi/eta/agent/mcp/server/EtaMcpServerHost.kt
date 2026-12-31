@@ -12,6 +12,7 @@ import io.github.mangi.eta.BuildConfig
 import io.github.mangi.eta.R
 import io.github.mangi.eta.agent.runtime.GuiControlStatus
 import io.github.mangi.eta.core.AndroidAgentLogger
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import io.github.mangi.eta.core.safeLogType
 import java.net.BindException
 import java.net.Inet4Address
@@ -69,6 +70,16 @@ internal object EtaMcpServerHost {
         McpServerHostSettingsRepository.init(appContext)
         val settings = McpServerHostSettingsRepository.settings.value
         val current = running
+        // MCP 服务依赖 specialUse 前台服务，尚未迁移到 Android 12；低版本保持关闭而不是抛出启动异常。
+        if (!PlatformCapabilities().supportsExtendedRuntime) {
+            if (current != null || settings.enabled) stopLocked(appContext)
+            mutableStatus.value = mutableStatus.value.copy(
+                running = false,
+                port = settings.port,
+                lanAddresses = emptyList(),
+            )
+            return
+        }
         if (!settings.enabled) {
             stopLocked(appContext)
             return

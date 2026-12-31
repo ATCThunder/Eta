@@ -21,7 +21,7 @@ internal object AgentMemoryToolCatalog {
                                     "query",
                                     JSONObject()
                                         .put("type", "string")
-                                        .put("maxLength", 500)
+                                        .put("maxLength", AgentMemoryStore.MAX_QUERY_CHARS)
                                         .put("description", "可选的全文检索词（不区分大小写）。"),
                                 )
                                 .put(

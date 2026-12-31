@@ -1725,4 +1725,7 @@
   <string name="magpie_msg_open_web_failed">無法開啟 Magpie 管理頁</string>
   <string name="magpie_msg_install_failed">安裝失敗：%1$s</string>
   <string name="magpie_err_gateway_not_running">本機 Magpie 閘道未執行，請於 Linux 工具環境 → Magpie 中啟動。</string>
+  <string name="platform_feature_unsupported">目前 Android 版本不支援此功能</string>
+  <string name="platform_feature_requires_android">需要 Android API %1$d 或更新版本</string>
+  <string name="platform_feature_not_enabled">目前裝置未啟用此功能</string>
 </resources>

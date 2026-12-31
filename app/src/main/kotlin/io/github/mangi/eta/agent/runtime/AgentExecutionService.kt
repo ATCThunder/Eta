@@ -16,6 +16,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.github.mangi.eta.R
@@ -23,6 +24,7 @@ import io.github.mangi.eta.agent.overlay.AgentOverlayStatus
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.ui.MainActivity
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import java.util.concurrent.atomic.AtomicLong
 
 /** 只在用户任务存活期间持有前台执行生命周期；进程被系统停止后不重放任务。 */
@@ -34,6 +36,11 @@ internal class AgentExecutionService : Service() {
     private var foregroundActive = false
     private var lastStartId = 0
     @Volatile private var startRejected = false
+
+    /** 前台启动失败后保持稳定拒绝态，供 acquire 与诊断读取。 */
+    @VisibleForTesting
+    internal val foregroundStartFailed: Boolean
+        get() = startRejected
 
     /**
      * 系统「锁屏显示敏感内容」默认允许，VISIBILITY_PRIVATE 只在用户主动关闭时才生效；
@@ -85,11 +92,19 @@ internal class AgentExecutionService : Service() {
         if (foregroundActive || startRejected) return
         leases.attachOwner(owner)
         try {
-            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            if (usesSpecialUseForegroundType(Build.VERSION.SDK_INT)) {
+                startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification())
+            }
             foregroundActive = true
         } catch (failure: RuntimeException) {
+            // API 31/32 无 specialUse 类型；权限缺失、类型不匹配或后台启动受限都按稳定失败态处理。
             startRejected = true
-            AndroidAgentLogger.warn("Execution service foreground failed: type=${failure.safeLogType()}")
+            AndroidAgentLogger.warn(
+                "Execution service foreground failed: code=FOREGROUND_START_FAILED " +
+                    "type=${failure.safeLogType()}",
+            )
             stopTasks(startFailed = true)
         }
     }
@@ -128,7 +143,7 @@ internal class AgentExecutionService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             // acquire 可能在其他线程发起 startForegroundService：按 startId 停止，有新启动时保留服务并由其 onStartCommand 重新进入前台
             stopSelf(lastStartId)
-        } else {
+        } else if (foregroundActive && !startRejected) {
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
         }
     }
@@ -234,6 +249,10 @@ internal class AgentExecutionService : Service() {
         private var suppressLiveUpdate: Boolean = false
         private var publishedSignature: String? = null
 
+        /** 仅 Android 14+ 支持 specialUse 前台服务类型；API 31-33 走普通前台启动。 */
+        internal fun usesSpecialUseForegroundType(sdkInt: Int): Boolean =
+            PlatformCapabilities { sdkInt }.supportsSpecialUseForegroundService
+
         /**
          * Agent run 的当前状态，供通知与状态栏胶囊展示；null 表示没有 Agent run 在跑。
          * 只在离散展示字段变化时刷新通知，避免流式事件把通知更新频率推到系统限流。
@@ -290,7 +309,10 @@ internal class AgentExecutionService : Service() {
                 true
             } catch (failure: RuntimeException) {
                 leases.release(id)
-                AndroidAgentLogger.warn("Execution service start rejected: type=${failure.safeLogType()}")
+                AndroidAgentLogger.warn(
+                    "Execution service start rejected: code=FOREGROUND_START_FAILED " +
+                        "type=${failure.safeLogType()}",
+                )
                 false
             }
         }

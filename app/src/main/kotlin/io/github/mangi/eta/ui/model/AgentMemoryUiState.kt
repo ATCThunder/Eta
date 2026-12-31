@@ -92,6 +92,7 @@ internal class MindStudioCallbacks(
     val onSetMultiSourceEnabled: (Boolean) -> Unit = {},
     val onSetProactiveNotificationsEnabled: (Boolean) -> Unit = {},
     val onUpdateExcludedPackages: (Set<String>) -> Unit = {},
+    val onRetry: () -> Unit = {},
 ) {
     companion object {
         val Empty = MindStudioCallbacks()
@@ -109,6 +110,9 @@ internal data class AgentMemoryUiState(
     val maxBytes: Int = AgentMemoryStore.MAX_FILE_BYTES,
     val coreBudgetChars: Int = 8_000,
     val notice: String? = null,
+    val unavailableCode: String? = null,
+    val unavailableReason: String? = null,
+    val canRetry: Boolean = false,
     val activeVolume: MindVolume = MindVolume.FOCUS,
     val volumes: Map<MindVolume, MindVolumeUiState> = emptyMap(),
     val isRawMarkdownMode: Boolean = false,
@@ -124,7 +128,10 @@ internal data class AgentMemoryUiState(
     val hasUnsavedChanges: Boolean
         get() = draft != savedContent
 
+    val isAvailable: Boolean
+        get() = unavailableReason == null
+
     val canSave: Boolean
-        get() = !isLoading && !isSaving && hasUnsavedChanges &&
+        get() = !isLoading && !isSaving && isAvailable && hasUnsavedChanges &&
             draftBytes <= maxBytes
 }

@@ -8,7 +8,6 @@ import android.app.ActivityOptions
 import android.app.PendingIntent
 import io.github.mangi.eta.ui.MainActivity
 import io.github.mangi.eta.ui.conversationHandoffStartMode
-import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
@@ -27,7 +26,6 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import io.github.mangi.eta.R
-import io.github.mangi.eta.agent.accessibility.AgentAccessibilityService
 import io.github.mangi.eta.agent.device.RootAccess
 import io.github.mangi.eta.agent.media.AgentImageCodec
 import io.github.mangi.eta.agent.overlay.AgentHapticFeedback
@@ -42,6 +40,7 @@ import io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.AppStrings
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
 import kotlin.concurrent.thread
@@ -105,6 +104,8 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             onOpenEtaFromResult = ::openEtaFromResult,
         )
     }
+    /** 平台能力单一来源；Android 12 核心档不触碰虚拟屏等未迁移扩展。 */
+    private val platformCapabilities = PlatformCapabilities()
     private val hideToken = Any()
 
     override fun onCreate() {
@@ -125,11 +126,13 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
             prefs.registerOnSharedPreferenceChangeListener(listener)
         }
         serviceScope.launch { guiControl.state.collect(::applyGuiControlState) }
-        serviceScope.launch {
-            VirtualDisplayController.snapshots.collect { snapshot ->
-                if (overlayHost.updateVirtualDisplay(snapshot)) {
-                    displayedRun?.let(::syncActiveRunOverlayVisibility)
-                    publishExecutionState()
+        if (platformCapabilities.supportsExtendedRuntime) {
+            serviceScope.launch {
+                VirtualDisplayController.snapshots.collect { snapshot ->
+                    if (overlayHost.updateVirtualDisplay(snapshot)) {
+                        displayedRun?.let(::syncActiveRunOverlayVisibility)
+                        publishExecutionState()
+                    }
                 }
             }
         }
@@ -187,7 +190,9 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         resultIo.shutdownNow()
         mainHandler.removeCallbacksAndMessages(null)
         overlayHost.detachAndDestroy()
-        if (!keepVirtualDisplay) VirtualDisplayController.release(this)
+        if (!keepVirtualDisplay && platformCapabilities.supportsExtendedRuntime) {
+            VirtualDisplayController.release(this)
+        }
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         super.onDestroy()
     }
@@ -1262,7 +1267,9 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
         displayedRun = null
         removeOverlayWindows()
         if (runs.all().isEmpty() && !guiControl.state.value.userPaused) {
-            if (!guiOwnedOutsideRuntime()) VirtualDisplayController.release(this)
+            if (!guiOwnedOutsideRuntime() && platformCapabilities.supportsExtendedRuntime) {
+                VirtualDisplayController.release(this)
+            }
             stopSelf()
         } else {
             publishExecutionState()

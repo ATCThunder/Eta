@@ -3,20 +3,25 @@ package io.github.mangi.eta.agent.model.catalog
 import org.json.JSONArray
 import org.json.JSONObject
 import io.github.mangi.eta.agent.model.AgentScreenObservationContract
+import io.github.mangi.eta.agent.tool.AgentToolProfile
 
 /** 上下文、应用入口与屏幕观察工具 schema。 */
 internal object AgentContextAppToolCatalog {
-    fun appendTo(tools: JSONArray) {
-        tools
-            .put(
-                AgentToolSchema.function(
-                    name = "get_current_context",
-                    description = "获取手机当前时间、时区和最近系统位置；涉及现在、今天、明天或所在位置时调用。",
-                    parameters = JSONObject()
-                        .put("type", "object")
-                        .put("properties", JSONObject())
-                )
+    fun appendTo(
+        tools: JSONArray,
+        profile: AgentToolProfile = AgentToolProfile.HIGH_VERSION_EXTENDED,
+    ) {
+        tools.put(
+            AgentToolSchema.function(
+                name = "get_current_context",
+                description = "获取手机当前时间、时区和最近系统位置；涉及现在、今天、明天或所在位置时调用。",
+                parameters = JSONObject()
+                    .put("type", "object")
+                    .put("properties", JSONObject())
             )
+        )
+        if (profile == AgentToolProfile.ANDROID12_CORE) return
+        tools
             .put(
                 AgentToolSchema.function(
                     name = "search_apps",

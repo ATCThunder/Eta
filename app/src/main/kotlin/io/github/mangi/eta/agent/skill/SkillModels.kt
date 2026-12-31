@@ -24,6 +24,30 @@ data class SkillIndexEntry(
     val readable: Boolean = true,
 )
 
+/** Skill 管理操作（启停、删除、重装内置）的稳定错误码。 */
+enum class SkillManagementErrorCode {
+    NOT_FOUND,
+    NOT_READABLE,
+    RECOVERY_REQUIRED,
+    STORAGE_ERROR,
+}
+
+sealed interface SkillEntryResult {
+    data class Success(val entry: SkillIndexEntry) : SkillEntryResult
+    data class Failure(
+        val code: SkillManagementErrorCode,
+        val message: String,
+    ) : SkillEntryResult
+}
+
+sealed interface SkillDeleteResult {
+    data class Success(val skillId: String) : SkillDeleteResult
+    data class Failure(
+        val code: SkillManagementErrorCode,
+        val message: String,
+    ) : SkillDeleteResult
+}
+
 /**
  * 已解析的技能上下文——包含 SKILL.md 正文和附属目录路径。
  */

@@ -4,16 +4,19 @@ import android.content.Context
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
 import android.provider.Settings
 import android.view.Display
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.RoundedCorner
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -47,6 +50,7 @@ import io.github.mangi.eta.agent.overlay.ui.ScreenCornerRadii
 import io.github.mangi.eta.agent.virtualdisplay.VirtualDisplayController
 import io.github.mangi.eta.agent.virtualdisplay.VirtualDisplaySnapshot
 import io.github.mangi.eta.core.AndroidAgentLogger
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.model.AppearanceSettings
 import io.github.mangi.eta.data.repository.AppearanceSettingsRepository
@@ -88,8 +92,8 @@ internal class AgentRuntimeOverlayHost(
     private var stageParams: WindowManager.LayoutParams? = null
     private var touchProxyParams: WindowManager.LayoutParams? = null
     private var resultCardParams: WindowManager.LayoutParams? = null
-    private var capsuleBack: Pair<OnBackInvokedDispatcher, OnBackInvokedCallback>? = null
-    private var resultCardBack: Pair<OnBackInvokedDispatcher, OnBackInvokedCallback>? = null
+    private var capsuleBack: OverlayBackDispatcher? = null
+    private var resultCardBack: OverlayBackDispatcher? = null
 
     private val dockStore = AgentOverlayDockStore(serviceContext)
     private var hasUserCustomizedDock = false
@@ -202,6 +206,12 @@ internal class AgentRuntimeOverlayHost(
         AgentOverlayClearance.detach(clearanceHost)
         removeAllWindows()
         gestureEngine.destroy()
+        capsuleExpanded.value = false
+        capsuleSupplementFocusable.value = false
+        capsuleYielded.value = false
+        isCollapsingStage = false
+        state.value = AgentOverlayState.Initial
+        virtualDisplayState.value = VirtualDisplaySnapshot.Inactive
     }
 
     fun onConfigurationChanged() {
@@ -276,8 +286,19 @@ internal class AgentRuntimeOverlayHost(
     fun showAmbient() {
         if (capsuleView != null) return
         // TYPE_ACCESSIBILITY_OVERLAY 免 SYSTEM_ALERT_WINDOW 权限；仅回退态（无障碍未启用）才需检查
-        if (AgentAccessibilityService.current() == null && !Settings.canDrawOverlays(serviceContext)) return
-        val wm = overlayContext().getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        if (AgentAccessibilityService.current() == null && !Settings.canDrawOverlays(serviceContext)) {
+            AndroidAgentLogger.warnThrottled("runtime_overlay_permission_missing") {
+                "Agent runtime overlay permission is missing"
+            }
+            return
+        }
+        val wm = overlayContext().getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (wm == null) {
+            AndroidAgentLogger.warnThrottled("runtime_overlay_window_service_missing") {
+                "Agent runtime overlay window service unavailable"
+            }
+            return
+        }
         windowManager = wm
 
         val loaded = dockStore.load()
@@ -292,62 +313,92 @@ internal class AgentRuntimeOverlayHost(
         spatialState.snapToAnchor(startAnchor, virtualDisplayState.value.active)
 
         // ── 1. 常驻全屏视觉舞台：统一渲染边缘流光与多态浮窗，尺寸永不改变，彻底告别扩缩窗跳帧 ──
-        val stage = createOverlayComposeView {
-            val controlRunId = currentDisplayedRun()?.runId
-            Box(modifier = Modifier.fillMaxSize()) {
-                AgentOverlayGlow(
-                    state = state.value,
-                    corners = screenCornerRadii(),
-                    virtualDisplay = virtualDisplayState.value,
-                )
-                AgentGestureOverlayLayer()
-                AgentOverlayCapsule(
-                    state = state.value,
-                    spatialState = spatialState,
-                    expanded = capsuleExpanded.value,
-                    yielded = capsuleYielded.value,
-                    onToggleExpanded = ::toggleCapsule,
-                    onCollapse = ::collapseCapsule,
-                    onTuckToEdge = ::tuckExpandedStageToEdge,
-                    onRestoreTopCapsule = ::restoreExpandedStageToTopCapsule,
-                    onCollapsedSettled = ::onCapsuleCollapsedSettled,
-                    onPause = {
-                        VirtualDisplayController.setUserControlling(false)
-                        onPause(controlRunId)
-                    },
-                    onResume = {
-                        VirtualDisplayController.setUserControlling(false)
-                        onResume()
-                    },
-                    onStop = { onStop(controlRunId) },
-                    onSupplementModeChange = ::setCapsuleInputMode,
-                    onSupplement = { onSupplement(controlRunId, it) },
-                    virtualDisplay = virtualDisplayState.value,
-                    onTakeOverVirtualDisplay = {
-                        VirtualDisplayController.setUserControlling(true)
-                        onPause(controlRunId)
-                    },
-                    onResumeVirtualDisplay = {
-                        VirtualDisplayController.setUserControlling(false)
-                        onResume()
-                    },
-                    onFullscreenVirtualDisplay = ::requestFullscreenVirtualDisplay,
-                    onTapVirtualCanvas = { nx, ny, longPress ->
-                        VirtualDisplayController.dispatchUserTapOnCanvas(nx, ny, longPress)
-                    },
-                    onSwipeVirtualCanvas = { sx, sy, ex, ey, durationMs ->
-                        VirtualDisplayController.dispatchUserSwipeOnCanvas(sx, sy, ex, ey, durationMs)
-                    },
-                )
+        val stage = try {
+            createOverlayComposeView {
+                val controlRunId = currentDisplayedRun()?.runId
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AgentOverlayGlow(
+                        state = state.value,
+                        corners = screenCornerRadii(),
+                        virtualDisplay = virtualDisplayState.value,
+                    )
+                    AgentGestureOverlayLayer()
+                    AgentOverlayCapsule(
+                        state = state.value,
+                        spatialState = spatialState,
+                        expanded = capsuleExpanded.value,
+                        yielded = capsuleYielded.value,
+                        onToggleExpanded = ::toggleCapsule,
+                        onCollapse = ::collapseCapsule,
+                        onTuckToEdge = ::tuckExpandedStageToEdge,
+                        onRestoreTopCapsule = ::restoreExpandedStageToTopCapsule,
+                        onCollapsedSettled = ::onCapsuleCollapsedSettled,
+                        onPause = {
+                            if (virtualDisplayState.value.active) {
+                                VirtualDisplayController.setUserControlling(false)
+                            }
+                            onPause(controlRunId)
+                        },
+                        onResume = {
+                            if (virtualDisplayState.value.active) {
+                                VirtualDisplayController.setUserControlling(false)
+                            }
+                            onResume()
+                        },
+                        onStop = { onStop(controlRunId) },
+                        onSupplementModeChange = ::setCapsuleInputMode,
+                        onSupplement = { onSupplement(controlRunId, it) },
+                        virtualDisplay = virtualDisplayState.value,
+                        onTakeOverVirtualDisplay = {
+                            if (virtualDisplayState.value.active) {
+                                VirtualDisplayController.setUserControlling(true)
+                            }
+                            onPause(controlRunId)
+                        },
+                        onResumeVirtualDisplay = {
+                            if (virtualDisplayState.value.active) {
+                                VirtualDisplayController.setUserControlling(false)
+                            }
+                            onResume()
+                        },
+                        onFullscreenVirtualDisplay = ::requestFullscreenVirtualDisplay,
+                        onTapVirtualCanvas = { nx, ny, longPress ->
+                            if (virtualDisplayState.value.active) {
+                                VirtualDisplayController.dispatchUserTapOnCanvas(nx, ny, longPress)
+                            }
+                        },
+                        onSwipeVirtualCanvas = { sx, sy, ex, ey, durationMs ->
+                            if (virtualDisplayState.value.active) {
+                                VirtualDisplayController.dispatchUserSwipeOnCanvas(
+                                    sx,
+                                    sy,
+                                    ex,
+                                    ey,
+                                    durationMs,
+                                )
+                            }
+                        },
+                    )
+                }
             }
+        } catch (failure: RuntimeException) {
+            AndroidAgentLogger.warnThrottled("runtime_capsule_create_failed") {
+                "Agent runtime fullscreen stage create failed: type=${failure.safeLogType()}"
+            }
+            windowManager = null
+            return
         }
         installGlobalInsetsMonitor(stage)
         val stageLp = buildFullscreenStageLayoutParams()
         stage.keepScreenOn = isKeepScreenOn()
-        runCatching { wm.addView(stage, stageLp) }.onFailure { throwable ->
+        val stageAdded = runCatching { wm.addView(stage, stageLp) }
+        if (stageAdded.isFailure) {
+            val failure = stageAdded.exceptionOrNull()
             AndroidAgentLogger.warnThrottled("runtime_capsule_add_view_failed") {
-                "Agent runtime fullscreen stage addView failed: type=${throwable.safeLogType()}"
+                "Agent runtime fullscreen stage addView failed: type=${failure?.safeLogType()}"
             }
+            runCatching { stage.disposeComposition() }
+            windowManager = null
             return
         }
         capsuleView = stage
@@ -357,10 +408,18 @@ internal class AgentRuntimeOverlayHost(
         val proxy = createInvisibleTouchProxyView()
         gestureEngine.installOn(proxy)
         val proxyLp = buildTouchProxyLayoutParams()
-        runCatching { wm.addView(proxy, proxyLp) }.onFailure { throwable ->
+        val proxyAdded = runCatching { wm.addView(proxy, proxyLp) }
+        if (proxyAdded.isFailure) {
+            val failure = proxyAdded.exceptionOrNull()
             AndroidAgentLogger.warnThrottled("runtime_touch_proxy_add_view_failed") {
-                "Agent runtime touch proxy addView failed: type=${throwable.safeLogType()}"
+                "Agent runtime touch proxy addView failed: type=${failure?.safeLogType()}"
             }
+            runCatching { wm.removeView(stage) }
+            runCatching { stage.disposeComposition() }
+            capsuleView = null
+            stageParams = null
+            windowManager = null
+            return
         }
         touchProxyView = proxy
         touchProxyParams = proxyLp
@@ -377,28 +436,40 @@ internal class AgentRuntimeOverlayHost(
         }
         val wm = windowManager ?: return false
         if (resultCardView != null) return true
-        val card = createOverlayComposeView {
-            val resultRun = currentDisplayedRun()
-            AgentResultCard(
-                state = state.value,
-                onClose = { onDismissResult(resultRun) },
-                onOpenEta = { onOpenEtaFromResult(resultRun) },
-                hasVirtualDisplayApp = virtualDisplayState.value.active &&
-                    virtualDisplayState.value.packageName.isNotBlank(),
-                onOpenVirtualApp = {
-                    thread(name = "eta-vd-result-handoff", isDaemon = true) {
-                        VirtualDisplayController.handoffToMainDisplay(serviceContext)
-                        mainHandler.post { onDismissResult(resultRun) }
-                    }
-                },
-            )
+        val card = try {
+            createOverlayComposeView {
+                val resultRun = currentDisplayedRun()
+                AgentResultCard(
+                    state = state.value,
+                    onClose = { onDismissResult(resultRun) },
+                    onOpenEta = { onOpenEtaFromResult(resultRun) },
+                    hasVirtualDisplayApp = virtualDisplayState.value.active &&
+                        virtualDisplayState.value.packageName.isNotBlank(),
+                    onOpenVirtualApp = {
+                        if (virtualDisplayState.value.active) {
+                            thread(name = "eta-vd-result-handoff", isDaemon = true) {
+                                VirtualDisplayController.handoffToMainDisplay(serviceContext)
+                                mainHandler.post { onDismissResult(resultRun) }
+                            }
+                        }
+                    },
+                )
+            }
+        } catch (failure: RuntimeException) {
+            AndroidAgentLogger.warnThrottled("runtime_result_card_create_failed") {
+                "Agent runtime result card create failed: type=${failure.safeLogType()}"
+            }
+            return false
         }
         val lp = resultCardLayoutParams()
-        runCatching { wm.addView(card, lp) }.onFailure { throwable ->
+        val cardAdded = runCatching { wm.addView(card, lp) }
+        if (cardAdded.isFailure) {
+            val failure = cardAdded.exceptionOrNull()
             AndroidAgentLogger.warnThrottled("runtime_result_card_add_view_failed") {
-                "Agent runtime result card addView failed: type=${throwable.safeLogType()}"
+                "Agent runtime result card addView failed: type=${failure?.safeLogType()}"
             }
-            return true
+            runCatching { card.disposeComposition() }
+            return false
         }
         resultCardView = card
         resultCardParams = lp
@@ -470,7 +541,9 @@ internal class AgentRuntimeOverlayHost(
             spatialState.stageOriginAnchor = current
             spatialState.snapToAnchor(current, virtualDisplayState.value.active)
         }
-        VirtualDisplayController.setStageExpanded(virtualDisplayState.value.active)
+        if (virtualDisplayState.value.active) {
+            VirtualDisplayController.setStageExpanded(true)
+        }
         capsuleExpanded.value = true
         syncOverlayWindowFlagsAndProxy()
     }
@@ -525,7 +598,9 @@ internal class AgentRuntimeOverlayHost(
     private fun onCapsuleCollapsedSettled() {
         if (!capsuleExpanded.value) {
             isCollapsingStage = false
-            VirtualDisplayController.setStageExpanded(false)
+            if (virtualDisplayState.value.active) {
+                VirtualDisplayController.setStageExpanded(false)
+            }
             syncOverlayWindowFlagsAndProxy()
         }
     }
@@ -713,15 +788,23 @@ internal class AgentRuntimeOverlayHost(
 
     private fun removeViewSafely(view: View?) {
         if (view == null) return
-        val wm = windowManager ?: return
-        try {
-            wm.removeView(view)
-        } catch (failure: RuntimeException) {
-            AndroidAgentLogger.debug { "Agent runtime overlay view already detached: type=${failure.safeLogType()}" }
+        val wm = windowManager
+        if (wm != null) {
+            try {
+                wm.removeView(view)
+            } catch (failure: RuntimeException) {
+                AndroidAgentLogger.debug {
+                    "Agent runtime overlay view already detached: type=${failure.safeLogType()}"
+                }
+            }
+        }
+        if (view is ComposeView) {
+            runCatching { view.disposeComposition() }
         }
     }
 
     private fun requestFullscreenVirtualDisplay() {
+        if (!virtualDisplayState.value.active) return
         isCollapsingStage = false
         capsuleExpanded.value = false
         setCapsuleInputMode(focusable = false)
@@ -733,42 +816,27 @@ internal class AgentRuntimeOverlayHost(
 
     private fun registerCapsuleBack(view: View) {
         unregisterCapsuleBack()
-        val dispatcher = view.findOnBackInvokedDispatcher() ?: return
-        val callback = OnBackInvokedCallback { collapseCapsule() }
-        dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
-        capsuleBack = dispatcher to callback
+        val handler = OverlayBackDispatcher(view, ::collapseCapsule)
+        handler.register()
+        capsuleBack = handler
     }
 
     private fun unregisterCapsuleBack() {
-        val (dispatcher, callback) = capsuleBack ?: return
+        capsuleBack?.unregister()
         capsuleBack = null
-        try {
-            dispatcher.unregisterOnBackInvokedCallback(callback)
-        } catch (_: RuntimeException) {
-            // 窗口脱离期间系统可能已先行清理回调。
-        }
     }
 
     private fun registerResultCardBack(view: View) {
         unregisterResultCardBack()
-        val dispatcher = view.findOnBackInvokedDispatcher() ?: run {
-            AndroidAgentLogger.warn("Agent runtime result card back dispatcher unavailable")
-            return
-        }
         val resultRun = currentDisplayedRun()
-        val callback = OnBackInvokedCallback { onDismissResult(resultRun) }
-        dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback)
-        resultCardBack = dispatcher to callback
+        val handler = OverlayBackDispatcher(view) { onDismissResult(resultRun) }
+        handler.register()
+        resultCardBack = handler
     }
 
     private fun unregisterResultCardBack() {
-        val (dispatcher, callback) = resultCardBack ?: return
+        resultCardBack?.unregister()
         resultCardBack = null
-        try {
-            dispatcher.unregisterOnBackInvokedCallback(callback)
-        } catch (_: RuntimeException) {
-            // 窗口脱离期间系统可能已先行清理回调。
-        }
     }
 
     private fun createOverlayComposeView(content: @Composable () -> Unit): ComposeView =
@@ -946,5 +1014,94 @@ internal class AgentRuntimeOverlayHost(
         /** 注入点击只是一个点，目标控件常贴着浮窗边缘，判定范围向外多留一点。 */
         const val CAPSULE_CLEARANCE_SLOP_DP = 8
         const val FALLBACK_SCREEN_CORNER_DP = 28
+    }
+}
+
+/** 系统返回回调策略：Android 13+ 走 OnBackInvoked，Android 12 走窗口按键回退。 */
+internal object OverlayBackPolicies {
+    fun shouldUseSystemBackDispatcher(sdkInt: Int): Boolean =
+        PlatformCapabilities { sdkInt }.supportsPredictiveBack
+
+    fun shouldConsumeFallbackBackKey(action: Int, keyCode: Int): Boolean =
+        keyCode == KeyEvent.KEYCODE_BACK &&
+            (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP)
+
+    fun shouldTriggerFallbackBack(action: Int, keyCode: Int): Boolean =
+        keyCode == KeyEvent.KEYCODE_BACK && action == KeyEvent.ACTION_UP
+}
+
+/**
+ * 浮窗返回处理。API 33+ 才注册系统返回回调，低版本回退到可聚焦窗口的返回键分发，
+ * 避免 Android 12 解析不存在的 `android.window.OnBackInvoked*` 类型。
+ */
+internal class OverlayBackDispatcher(
+    private val view: View,
+    private val onBack: () -> Unit,
+    private val sdkInt: Int = Build.VERSION.SDK_INT,
+) {
+    private interface Binding {
+        fun unregister()
+    }
+
+    private var systemBinding: Binding? = null
+    private var keyListener: View.OnKeyListener? = null
+
+    fun register() {
+        unregister()
+        if (OverlayBackPolicies.shouldUseSystemBackDispatcher(sdkInt)) {
+            systemBinding = try {
+                Api33BackDispatcher.register(view, onBack)
+            } catch (_: RuntimeException) {
+                null
+            } catch (_: LinkageError) {
+                null
+            }
+        }
+        if (systemBinding == null) {
+            val listener = View.OnKeyListener { _, keyCode, event ->
+                if (!OverlayBackPolicies.shouldConsumeFallbackBackKey(event.action, keyCode)) {
+                    false
+                } else {
+                    if (OverlayBackPolicies.shouldTriggerFallbackBack(event.action, keyCode)) {
+                        onBack()
+                    }
+                    true
+                }
+            }
+            keyListener = listener
+            view.setOnKeyListener(listener)
+        }
+    }
+
+    fun unregister() {
+        systemBinding?.unregister()
+        systemBinding = null
+        keyListener?.let { view.setOnKeyListener(null) }
+        keyListener = null
+    }
+
+    private object Api33BackDispatcher {
+        @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+        fun register(view: View, onBack: () -> Unit): Binding? {
+            val dispatcher = view.findOnBackInvokedDispatcher() ?: return null
+            val callback = OnBackInvokedCallback { onBack() }
+            return try {
+                dispatcher.registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_OVERLAY,
+                    callback,
+                )
+                object : Binding {
+                    override fun unregister() {
+                        try {
+                            dispatcher.unregisterOnBackInvokedCallback(callback)
+                        } catch (_: RuntimeException) {
+                            // 窗口脱离期间系统可能已先行清理回调。
+                        }
+                    }
+                }
+            } catch (_: RuntimeException) {
+                null
+            }
+        }
     }
 }

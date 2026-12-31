@@ -133,6 +133,24 @@ internal object AgentToolRequirements {
 
     val toolNames: Set<String> get() = definitions.keys
 
+    /** Android 12 核心档只允许聊天上下文、Skills 与持久记忆工具。 */
+    private val coreProfileToolNames = setOf(
+        "get_current_context",
+        "memory_get",
+        "memory_write",
+        "skills_list",
+        "skills_read",
+        "skills_read_resource",
+        "skills_list_curated",
+        "skills_inspect_github",
+        "skills_install_from_github",
+    )
+
+    fun supportsProfile(name: String, profile: AgentToolProfile): Boolean =
+        profile != AgentToolProfile.ANDROID12_CORE ||
+            find(name) == null ||
+            name in coreProfileToolNames
+
     fun find(name: String): LocalToolRequirement? = definitions[PersonalSearchTools.canonical(name)]
 
     fun rootRequirement(name: String): RootRequirement =

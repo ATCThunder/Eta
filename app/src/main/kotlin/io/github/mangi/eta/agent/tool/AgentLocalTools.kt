@@ -2,6 +2,7 @@ package io.github.mangi.eta.agent.tool
 
 import android.content.Context
 import android.view.Display
+import androidx.annotation.VisibleForTesting
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.agent.appfunctions.AppFunctionsTool
 import io.github.mangi.eta.agent.browser.AgentBrowserSession
@@ -104,9 +105,10 @@ internal class AgentLocalTools(
     private val lsposedAvailable: () -> Boolean = { EtaApp.serviceInstance != null },
     private val guiControl: GuiControlCoordinator.RunControl? = null,
     private val imageBudgetProvider: () -> ModelImageBudget = { ModelImageBudget.DEFAULT },
-    browserSession: AgentBrowserSession? = null,
-    browserSessionProvider: (() -> AgentBrowserSession)? = null,
-    terminalExecutionContextOverride: TerminalExecutionContext? = null,
+    private val browserSession: AgentBrowserSession? = null,
+    private val browserSessionProvider: (() -> AgentBrowserSession)? = null,
+    private val terminalExecutionContextOverride: TerminalExecutionContext? = null,
+    private val toolProfile: AgentToolProfile = AgentToolProfile.HIGH_VERSION_EXTENDED,
 ) : AgentModelClient.ToolExecutor, AutoCloseable {
 
     private val closed = AtomicBoolean(false)
@@ -114,70 +116,89 @@ internal class AgentLocalTools(
     @Volatile
     private var activeDisplayId: Int = Display.DEFAULT_DISPLAY
 
-    private val browserSessionRef = lazy {
-        browserSessionProvider?.invoke() ?: browserSession ?: AgentBrowserSession()
-    }
-    private val deviceController = RootShellDeviceController(
-        logger = logger,
-        screenshotExcludedPackages = screenshotExcludedPackages,
-        rootAvailable = rootAvailable,
-        supportsImageInput = supportsImageInput,
-    )
-    private val rootCommandExecutor = BoundedRootCommandExecutor(logger, rootAvailable = rootAvailable)
-    private val appFunctionsTool = AppFunctionsTool(
-        context = context,
-        root = rootCommandExecutor,
-        rootAvailable = rootAvailable,
-    )
-    private val structuredDeviceTools = AgentStructuredDeviceTools(
-        context = context,
-        logger = logger,
-        root = rootCommandExecutor,
-        rootAvailable = rootAvailable,
-        foregroundAction = ::executeForegroundIntent,
-    )
-    private val imageTools = AgentImageTools(context, rootCommandExecutor, rootAvailable, imageBudgetProvider)
-    private val webTools = AgentWebTools(
-        transport = WebHttpTransport(AgentHttpClient.client),
-        localNetworkAccess = { LocalNetworkPermission.accessState(context).name.lowercase(Locale.ROOT) },
-        runtimeConfig = { runBlocking { WebToolsSettingsRepository.resolveRuntimeConfig(context) } },
-    )
-    val terminalExecutionContext = terminalExecutionContextOverride ?: TerminalExecutionContext.capture(context)
-    private val terminalController = RootShellTerminalController(
-        logger = logger,
-        rootAvailable = rootAvailable,
-        executionContext = terminalExecutionContext,
-        backgroundJobs = TerminalRuntime.backgroundJobs(context),
-        detachedSupervisor = DetachedTaskSupervisor(
+    private inner class ExtensionTools {
+        val browserSessionRef = lazy {
+            browserSessionProvider?.invoke() ?: browserSession ?: AgentBrowserSession()
+        }
+        val deviceController = RootShellDeviceController(
             logger = logger,
-            recordsFile = DetachedTaskSupervisor.defaultRecordsFile(context),
-            linuxRootfsPath = terminalExecutionContext.linuxRootfsPath,
-            linuxSharedMountsProvider = { SharedFolderMounts.current() },
+            screenshotExcludedPackages = screenshotExcludedPackages,
             rootAvailable = rootAvailable,
-        ),
-        linuxSharedMountsProvider = { SharedFolderMounts.current() },
-    )
-    private val guiTools = GuiInteractionTools(
-        context = context,
-        logger = logger,
-        deviceController = deviceController,
-        screenObservationProvider = screenObservationProvider,
-        requireContext = ::requireContext,
-        activeDisplayId = { activeDisplayId },
-        setActiveDisplayId = { activeDisplayId = it },
-        isClosed = closed::get,
-        checkCancellation = ::checkCancellation,
-    )
-    private val appLaunchTools = AppLaunchTools(
-        logger = logger,
-        requireContext = ::requireContext,
-        rootAvailable = rootAvailable,
-        virtualDisplayEnabled = virtualDisplayEnabled,
-        lsposedAvailable = lsposedAvailable,
-        activeDisplayId = { activeDisplayId },
-        setActiveDisplayId = { activeDisplayId = it },
-        checkCancellation = ::checkCancellation,
-    )
+            supportsImageInput = supportsImageInput,
+        )
+        val rootCommandExecutor = BoundedRootCommandExecutor(logger, rootAvailable = rootAvailable)
+        val appFunctionsTool = AppFunctionsTool(
+            context = context,
+            root = rootCommandExecutor,
+            rootAvailable = rootAvailable,
+        )
+        val structuredDeviceTools = AgentStructuredDeviceTools(
+            context = context,
+            logger = logger,
+            root = rootCommandExecutor,
+            rootAvailable = rootAvailable,
+            foregroundAction = { toolName, action -> executeForegroundIntent(toolName, action) },
+        )
+        val imageTools = AgentImageTools(context, rootCommandExecutor, rootAvailable, imageBudgetProvider)
+        val webTools = AgentWebTools(
+            transport = WebHttpTransport(AgentHttpClient.client),
+            localNetworkAccess = { LocalNetworkPermission.accessState(context).name.lowercase(Locale.ROOT) },
+            runtimeConfig = { runBlocking { WebToolsSettingsRepository.resolveRuntimeConfig(context) } },
+        )
+        val terminalExecutionContext: TerminalExecutionContext =
+            terminalExecutionContextOverride ?: TerminalExecutionContext.capture(context)
+        val terminalController = RootShellTerminalController(
+            logger = logger,
+            rootAvailable = rootAvailable,
+            executionContext = terminalExecutionContext,
+            backgroundJobs = TerminalRuntime.backgroundJobs(context),
+            detachedSupervisor = DetachedTaskSupervisor(
+                logger = logger,
+                recordsFile = DetachedTaskSupervisor.defaultRecordsFile(context),
+                linuxRootfsPath = terminalExecutionContext.linuxRootfsPath,
+                linuxSharedMountsProvider = { SharedFolderMounts.current() },
+                rootAvailable = rootAvailable,
+            ),
+            linuxSharedMountsProvider = { SharedFolderMounts.current() },
+        )
+        val guiTools = GuiInteractionTools(
+            context = context,
+            logger = logger,
+            deviceController = deviceController,
+            screenObservationProvider = screenObservationProvider,
+            requireContext = { requireContext() },
+            activeDisplayId = { activeDisplayId },
+            setActiveDisplayId = { activeDisplayId = it },
+            isClosed = { closed.get() },
+            checkCancellation = { checkCancellation() },
+        )
+        val appLaunchTools = AppLaunchTools(
+            logger = logger,
+            requireContext = { requireContext() },
+            rootAvailable = rootAvailable,
+            virtualDisplayEnabled = virtualDisplayEnabled,
+            lsposedAvailable = lsposedAvailable,
+            activeDisplayId = { activeDisplayId },
+            setActiveDisplayId = { activeDisplayId = it },
+            checkCancellation = { checkCancellation() },
+        )
+        val mindTools = MindToolsExecutor(
+            context = context,
+            memoryToolsEnabled = memoryToolsEnabled,
+            writable = memoryWritable,
+        )
+
+        fun close() {
+            guiTools.clearObservation()
+            if (browserSessionRef.isInitialized()) browserSessionRef.value.interruptAgentAction(browserRunId)
+            webTools.close()
+            terminalController.interruptAll()
+            deviceController.close()
+            appFunctionsTool.close()
+            rootCommandExecutor.close()
+        }
+    }
+
     private val skillTools = AgentSkillTools(
         skillIndexService = skillIndexService,
         skillLoader = skillLoader,
@@ -188,21 +209,18 @@ internal class AgentLocalTools(
         pendingSkillConflict = pendingSkillConflict,
         isClosed = closed::get,
     )
-    private val mindTools = MindToolsExecutor(
-        context = context,
-        memoryToolsEnabled = memoryToolsEnabled,
-        writable = memoryWritable,
-    )
+    private val extensionToolsDelegate = lazy { ExtensionTools() }
+    private val extensionTools: ExtensionTools get() = extensionToolsDelegate.value
+
+    @VisibleForTesting
+    internal val isExtensionRuntimeInitialized: Boolean get() = extensionToolsDelegate.isInitialized()
+
+    val terminalExecutionContext: TerminalExecutionContext?
+        get() = if (toolProfile == AgentToolProfile.ANDROID12_CORE) null else extensionTools.terminalExecutionContext
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        guiTools.clearObservation()
-        if (browserSessionRef.isInitialized()) browserSessionRef.value.interruptAgentAction(browserRunId)
-        webTools.close()
-        terminalController.interruptAll()
-        deviceController.close()
-        appFunctionsTool.close()
-        rootCommandExecutor.close()
+        if (extensionToolsDelegate.isInitialized()) extensionTools.close()
         skillTools.close()
         guiControl?.close()
     }
@@ -238,6 +256,14 @@ internal class AgentLocalTools(
             val effectiveName = resolved.legacyName
             val args = resolved.legacyArgs
             if (AgentToolRequirements.find(effectiveName) != null &&
+                !AgentToolRequirements.supportsProfile(effectiveName, toolProfile)
+            ) {
+                return@runCatching textResult(
+                    errorResult("UNSUPPORTED_PLATFORM_FEATURE", "当前 Android 12 核心模式不支持此工具"),
+                )
+            }
+            if (toolProfile != AgentToolProfile.ANDROID12_CORE &&
+                AgentToolRequirements.find(effectiveName) != null &&
                 AgentToolRequirements.rootDenied(effectiveName, args, rootAvailable())
             ) {
                 return@runCatching textResult(errorResult("ROOT_REQUIRED", "此操作需要 Root 授权，本次未执行"))
@@ -249,8 +275,8 @@ internal class AgentLocalTools(
             }
             deviceToolPermissionError(effectiveName)?.let { return@runCatching it }
             memoryToolPermissionError(effectiveName)?.let { return@runCatching it }
-            if (guiGeneration != null && !guiTools.matchesGeneration(guiGeneration)) {
-                guiTools.clearObservation()
+            if (guiGeneration != null && !extensionTools.guiTools.matchesGeneration(guiGeneration)) {
+                extensionTools.guiTools.clearObservation()
                 if (AgentToolRequirements.requiresFreshObservation(effectiveName)) {
                     return@runCatching textResult(
                         errorResult(
@@ -268,7 +294,7 @@ internal class AgentLocalTools(
             when (val decision = preparation) {
                 ToolExecutionDecision.Allow -> Unit
                 is ToolExecutionDecision.Reject -> {
-                    if (decision.code.startsWith("ACCESSIBILITY_")) guiTools.clearObservation()
+                    if (decision.code.startsWith("ACCESSIBILITY_")) extensionTools.guiTools.clearObservation()
                     return@runCatching textResult(
                         errorResult(
                             code = decision.code,
@@ -279,18 +305,18 @@ internal class AgentLocalTools(
             }
             when (effectiveName) {
                 "get_current_context" -> textResult(DeviceContextTool.current(context))
-                "search_apps" -> textResult(appLaunchTools.searchApps(args))
+                "search_apps" -> textResult(extensionTools.appLaunchTools.searchApps(args))
                 "launch_app" -> {
-                    guiTools.clearObservation()
-                    textResult(appLaunchTools.launchApp(args))
+                    extensionTools.guiTools.clearObservation()
+                    textResult(extensionTools.appLaunchTools.launchApp(args))
                 }
                 "present_to_user" -> {
-                    guiTools.clearObservation()
-                    textResult(appLaunchTools.presentToUser(args))
+                    extensionTools.guiTools.clearObservation()
+                    textResult(extensionTools.appLaunchTools.presentToUser(args))
                 }
                 "open_uri" -> {
-                    guiTools.clearObservation()
-                    textResult(appLaunchTools.openUri(args))
+                    extensionTools.guiTools.clearObservation()
+                    textResult(extensionTools.appLaunchTools.openUri(args))
                 }
                 AppFunctionsTool.TOOL_NAME -> {
                     val action = args.optString("action").trim().lowercase(Locale.ROOT)
@@ -301,58 +327,58 @@ internal class AgentLocalTools(
                             textResult(errorResult("DEVICE_SENSITIVE_ACTION_TOOLS_DISABLED", "请先允许敏感设备操作"))
                         !deviceDirectToolsEnabled() && !deviceSensitiveActionToolsEnabled() ->
                             textResult(errorResult("DEVICE_DIRECT_TOOLS_DISABLED", "请先启用设备工具权限"))
-                        else -> textResult(appFunctionsTool.executeTool(args))
+                        else -> textResult(extensionTools.appFunctionsTool.executeTool(args))
                     }
                 }
                 "browser_use" -> browserUse(args, toolCall.id)
                 "web_search", "fetch_url" -> {
                     if (!browserToolsEnabled()) textResult(errorResult("BROWSER_TOOLS_DISABLED", "请先启用网页搜索、读取与浏览器工具"))
-                    else textResult(webTools.execute(effectiveName, args))
+                    else textResult(extensionTools.webTools.execute(effectiveName, args))
                 }
-                "observe_screen" -> guiTools.observeScreen(args, guiGeneration)
+                "observe_screen" -> extensionTools.guiTools.observeScreen(args, guiGeneration)
                 "release_gui" -> {
-                    guiTools.clearObservation()
+                    extensionTools.guiTools.clearObservation()
                     guiControl?.release()
                     textResult(JSONObject().put("ok", true).put("tool", "release_gui").toString())
                 }
-                "tap" -> guiTools.afterAction(guiTools.tap(args))
-                "tap_area" -> guiTools.afterAction(guiTools.tapArea(args))
-                "tap_element" -> guiTools.afterAction(guiTools.tapElement(args))
-                "long_press" -> guiTools.afterAction(guiTools.longPress(args))
-                "long_press_element" -> guiTools.afterAction(guiTools.longPressElement(args))
-                "swipe" -> guiTools.afterAction(guiTools.swipe(args))
-                "scroll" -> guiTools.afterAction(guiTools.scroll(args))
-                "scroll_element" -> guiTools.afterAction(guiTools.scrollElement(args))
-                "type_text" -> guiTools.afterAction(guiTools.typeText(args))
+                "tap" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.tap(args))
+                "tap_area" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.tapArea(args))
+                "tap_element" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.tapElement(args))
+                "long_press" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.longPress(args))
+                "long_press_element" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.longPressElement(args))
+                "swipe" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.swipe(args))
+                "scroll" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.scroll(args))
+                "scroll_element" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.scrollElement(args))
+                "type_text" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.typeText(args))
                 // 旧会话或旧入口仍可能请求这些工具名；保留执行路径，但不再出现在模型目录里。
-                "input_text" -> guiTools.afterAction(guiTools.inputText(args))
-                "replace_text" -> guiTools.afterAction(guiTools.replaceText(args))
-                "clear_text" -> guiTools.afterAction(guiTools.clearText(args))
-                "set_clipboard" -> textResult(guiTools.setClipboard(args))
-                "get_clipboard" -> textResult(guiTools.getClipboard())
-                "paste_text" -> guiTools.afterAction(guiTools.pasteText(args))
-                "press_key" -> guiTools.afterAction(guiTools.pressKey(args))
-                "wait" -> textResult(guiTools.waitMs(args))
-                "wait_for_text" -> textResult(guiTools.waitForText(args))
-                "wait_for_package" -> textResult(guiTools.waitForPackage(args))
-                "open_system_panel" -> textResult(guiTools.openSystemPanel(args))
+                "input_text" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.inputText(args))
+                "replace_text" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.replaceText(args))
+                "clear_text" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.clearText(args))
+                "set_clipboard" -> textResult(extensionTools.guiTools.setClipboard(args))
+                "get_clipboard" -> textResult(extensionTools.guiTools.getClipboard())
+                "paste_text" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.pasteText(args))
+                "press_key" -> extensionTools.guiTools.afterAction(extensionTools.guiTools.pressKey(args))
+                "wait" -> textResult(extensionTools.guiTools.waitMs(args))
+                "wait_for_text" -> textResult(extensionTools.guiTools.waitForText(args))
+                "wait_for_package" -> textResult(extensionTools.guiTools.waitForPackage(args))
+                "open_system_panel" -> textResult(extensionTools.guiTools.openSystemPanel(args))
                 in DEVICE_TOOL_NAMES ->
-                    structuredDeviceTools.execute(effectiveName, args)
+                    extensionTools.structuredDeviceTools.execute(effectiveName, args)
                         ?: textResult(errorResult("UNKNOWN_TOOL", "未知设备工具"))
-                "read_image" -> fileVisionTool { imageTools.readImage(args) }
+                "read_image" -> fileVisionTool { extensionTools.imageTools.readImage(args) }
                 in AgentTerminalToolCatalog.names -> textResult(
                     terminalTool {
                         if (effectiveName == "terminal" && args.optString("action").equals("check_root", ignoreCase = true)) {
                             checkRoot()
                         } else {
-                            terminalController.executeTool(effectiveName, args)
+                            extensionTools.terminalController.executeTool(effectiveName, args)
                         }
                     },
                 )
-                in AgentFileToolCatalog.names -> terminalToolResult { terminalController.fileToolResult(effectiveName, args) }
+                in AgentFileToolCatalog.names -> terminalToolResult { extensionTools.terminalController.fileToolResult(effectiveName, args) }
                 "memory_get" -> textResult(memoryGet(args))
                 "memory_write" -> textResult(memoryWrite(args))
-                in AgentMindToolCatalog.names -> textResult(mindTools.execute(effectiveName, args))
+                in AgentMindToolCatalog.names -> textResult(extensionTools.mindTools.execute(effectiveName, args))
                 "skills_list" -> textResult(skillTools.list(args))
                 "skills_read" -> textResult(skillTools.read(args))
                 "skills_read_resource" -> textResult(skillTools.readResource(args))
@@ -390,7 +416,7 @@ internal class AgentLocalTools(
             deviceToolPermissionError(toolName)?.let { return JSONObject(it.content) }
             return when (val decision = beforeToolExecution(toolName)) {
                 ToolExecutionDecision.Allow -> {
-                    guiTools.clearObservation()
+                    extensionTools.guiTools.clearObservation()
                     action()
                 }
                 is ToolExecutionDecision.Reject -> JSONObject(errorResult(decision.code, decision.message))
@@ -510,7 +536,7 @@ internal class AgentLocalTools(
         if (!browserToolsEnabled()) {
             return textResult(errorResult("BROWSER_TOOLS_DISABLED", "请先启用网页浏览工具"))
         }
-        val result = browserSessionRef.value.execute(
+        val result = extensionTools.browserSessionRef.value.execute(
             context = context,
             args = args,
             runId = browserRunId,

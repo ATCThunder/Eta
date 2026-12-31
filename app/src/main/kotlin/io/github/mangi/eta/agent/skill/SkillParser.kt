@@ -20,7 +20,10 @@ internal object SkillParser {
         skillFile: File,
         maxBytes: Long = DEFAULT_MAX_SKILL_FILE_BYTES,
     ): ParsedSkillFile? {
-        if (!skillFile.isFile || Files.isSymbolicLink(skillFile.toPath())) return null
+        val readableRegularFile = runCatching {
+            skillFile.isFile && !Files.isSymbolicLink(skillFile.toPath())
+        }.getOrDefault(false)
+        if (!readableRegularFile) return null
         val raw = runCatching { readStrictUtf8(skillFile, maxBytes) }.getOrNull() ?: return null
         if (!raw.startsWith("---")) {
             return ParsedSkillFile(frontmatter = emptyMap(), body = raw.trim())

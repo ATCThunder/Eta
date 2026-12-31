@@ -5,7 +5,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
+import kotlinx.coroutines.CancellationException
 
 data class SkillResourceLimits(
     val maxTextBytes: Long = 512L * 1024L,
@@ -28,6 +28,17 @@ class SkillResourceReader internal constructor(
     }
 
     private fun listResourcesAfterRecovery(
+        entry: SkillIndexEntry,
+        relativeDirectory: String?,
+    ): SkillResourceListResult = try {
+        listResourcesChecked(entry, relativeDirectory)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        failure(SkillResourceErrorCode.IO_ERROR, "无法读取 Skill 资源目录")
+    }
+
+    private fun listResourcesChecked(
         entry: SkillIndexEntry,
         relativeDirectory: String?,
     ): SkillResourceListResult {
@@ -56,7 +67,7 @@ class SkillResourceReader internal constructor(
                     "资源目录超出 Skill 根目录",
                 )
         }
-        if (!start.isDirectory || Files.isSymbolicLink(start.toPath())) {
+        if (!start.isDirectory || isSymbolicLinkSafe(start)) {
             return failure(SkillResourceErrorCode.RESOURCE_NOT_FOUND, "资源目录不存在")
         }
 
@@ -68,7 +79,7 @@ class SkillResourceReader internal constructor(
             val children = directory.listFiles()?.sortedBy { it.name }
                 ?: return failure(SkillResourceErrorCode.IO_ERROR, "无法读取 Skill 资源目录")
             for (child in children) {
-                if (Files.isSymbolicLink(child.toPath())) {
+                if (isSymbolicLinkSafe(child)) {
                     return failure(
                         SkillResourceErrorCode.INVALID_RELATIVE_PATH,
                         "Skill 资源中包含不允许的符号链接",
@@ -109,6 +120,17 @@ class SkillResourceReader internal constructor(
     private fun readTextAfterRecovery(
         entry: SkillIndexEntry,
         relativePath: String,
+    ): SkillResourceReadResult = try {
+        readTextChecked(entry, relativePath)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        readFailure(SkillResourceErrorCode.IO_ERROR, "读取 Skill 资源失败")
+    }
+
+    private fun readTextChecked(
+        entry: SkillIndexEntry,
+        relativePath: String,
     ): SkillResourceReadResult {
         val skillRoot = validateSkillRoot(entry)
             ?: return readFailure(
@@ -125,7 +147,7 @@ class SkillResourceReader internal constructor(
                 SkillResourceErrorCode.INVALID_RELATIVE_PATH,
                 "资源路径超出 Skill 根目录",
             )
-        if (!target.isFile || Files.isSymbolicLink(target.toPath())) {
+        if (!target.isFile || isSymbolicLinkSafe(target)) {
             return readFailure(SkillResourceErrorCode.RESOURCE_NOT_FOUND, "Skill 资源不存在")
         }
         if (hasSymbolicLinkComponent(skillRoot, segments)) {
@@ -192,7 +214,7 @@ class SkillResourceReader internal constructor(
         var current = root
         return segments.any { segment ->
             current = File(current, segment)
-            Files.isSymbolicLink(current.toPath())
+            isSymbolicLinkSafe(current)
         }
     }
 

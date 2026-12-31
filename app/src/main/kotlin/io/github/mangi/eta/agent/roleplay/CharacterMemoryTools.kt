@@ -62,6 +62,10 @@ internal class CharacterMemoryTools(
             result(error(failure.code, failure.message ?: "角色记忆操作失败"))
         } catch (_: JSONException) {
             result(error("INVALID_TOOL_ARGUMENTS", "角色记忆工具参数无效"))
+        } catch (_: IllegalArgumentException) {
+            result(error("INVALID_TOOL_ARGUMENTS", "角色记忆工具参数无效"))
+        } catch (_: RuntimeException) {
+            result(error("MEMORY_TOOL_ERROR", "角色记忆操作失败"))
         }
     }
 

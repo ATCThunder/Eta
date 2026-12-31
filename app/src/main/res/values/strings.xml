@@ -1852,4 +1852,7 @@
   <string name="magpie_msg_open_web_failed">Could not open Magpie Web UI</string>
   <string name="magpie_msg_install_failed">Installation failed at stage: %1$s</string>
   <string name="magpie_err_gateway_not_running">Local Magpie gateway is not running. Start it in Linux environment → Magpie.</string>
+  <string name="platform_feature_unsupported">Not supported on this Android version</string>
+  <string name="platform_feature_requires_android">Requires Android API %1$d or newer</string>
+  <string name="platform_feature_not_enabled">This feature is disabled on this device</string>
 </resources>

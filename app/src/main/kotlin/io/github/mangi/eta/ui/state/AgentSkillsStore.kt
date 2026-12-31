@@ -7,12 +7,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.mangi.eta.R
+import io.github.mangi.eta.agent.skill.SkillDeleteResult
+import io.github.mangi.eta.agent.skill.SkillEntryResult
 import io.github.mangi.eta.agent.skill.SkillRuntime
+import io.github.mangi.eta.core.AndroidAgentLogger
+import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.ui.model.AgentSkillsUiState
 import io.github.mangi.eta.ui.model.SkillItemUi
 import io.github.mangi.eta.ui.model.SkillNoticeUi
 import io.github.mangi.eta.ui.model.SkillReplacementUi
 import io.github.mangi.eta.ui.model.canDeleteUserSkill
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -42,10 +47,15 @@ internal class AgentSkillsStore(
     fun refreshSkills() {
         val startRevision = toggleRevision.get()
         scope.launch(Dispatchers.IO) {
-            val entries = runCatching {
+            val entries = try {
                 SkillRuntime.createIndexService(appContext)
                     .listSkillsForManagement(forceRefresh = true)
-            }.getOrElse {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                AndroidAgentLogger.warnThrottled("skills_store_refresh_failed") {
+                    "Skills list refresh failed: type=${failure.safeLogType()}"
+                }
                 withContext(Dispatchers.Main) {
                     skillsState = skillsState.copy(
                         isLoading = false,
@@ -102,10 +112,17 @@ internal class AgentSkillsStore(
         )
         scope.launch(Dispatchers.Main.immediate) {
             toggleMutex.withLock {
-                val succeeded = withContext(Dispatchers.IO) {
-                    runCatching {
+                val succeeded = try {
+                    withContext(Dispatchers.IO) {
                         SkillRuntime.createIndexService(appContext).setSkillEnabled(skillId, enabled)
-                    }.isSuccess
+                    } is SkillEntryResult.Success
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    AndroidAgentLogger.warnThrottled("skills_store_toggle_failed") {
+                        "Skill toggle failed: type=${failure.safeLogType()}"
+                    }
+                    false
                 }
                 if (!succeeded && toggleGeneration[skillId] == generation) {
                     skillsState = skillsState.copy(
@@ -132,9 +149,16 @@ internal class AgentSkillsStore(
         val skillName = skill.name.safeSkillDisplayName()
         skillsState = skillsState.copy(busySkillId = skillId, notice = null)
         scope.launch(Dispatchers.IO) {
-            val succeeded = runCatching {
-                SkillRuntime.createIndexService(appContext).deleteSkill(skillId)
-            }.getOrDefault(false)
+            val succeeded = try {
+                SkillRuntime.createIndexService(appContext).deleteSkillResult(skillId) is SkillDeleteResult.Success
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                AndroidAgentLogger.warnThrottled("skills_store_delete_failed") {
+                    "Skill delete failed: type=${failure.safeLogType()}"
+                }
+                false
+            }
             withContext(Dispatchers.Main) {
                 skillsState = skillsState.copy(
                     busySkillId = null,
@@ -238,7 +262,7 @@ internal class AgentSkillsStore(
             notice = null,
         )
         scope.launch(Dispatchers.IO) {
-            val outcome = runCatching {
+            val outcome = try {
                 skillZipImportGateway.installLocalZip(
                     openStream = {
                         appContext.contentResolver.openInputStream(uri)
@@ -248,7 +272,12 @@ internal class AgentSkillsStore(
                     expectedReplacementId = expectedReplacementId,
                     expectedArchiveSha256 = expectedArchiveSha256,
                 )
-            }.getOrElse {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                AndroidAgentLogger.warnThrottled("skills_store_zip_import_failed") {
+                    "Skill ZIP import failed: type=${failure.safeLogType()}"
+                }
                 SkillZipImportOutcome.Failure(SkillZipImportOutcome.FailureCode.READ_FAILED)
             }
             withContext(Dispatchers.Main) {
@@ -369,9 +398,16 @@ internal class AgentSkillsStore(
         if (skillsState.isImporting || skillsState.busySkillId != null) return
         skillsState = skillsState.copy(busySkillId = skillId)
         scope.launch(Dispatchers.IO) {
-            val succeeded = runCatching {
-                SkillRuntime.createIndexService(appContext).installBuiltinSkill(skillId)
-            }.isSuccess
+            val succeeded = try {
+                SkillRuntime.createIndexService(appContext).installBuiltinSkill(skillId) is SkillEntryResult.Success
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                AndroidAgentLogger.warnThrottled("skills_store_reinstall_failed") {
+                    "Builtin skill reinstall failed: type=${failure.safeLogType()}"
+                }
+                false
+            }
             withContext(Dispatchers.Main) {
                 skillsState = skillsState.copy(
                     busySkillId = null,

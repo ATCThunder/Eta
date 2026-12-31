@@ -75,6 +75,34 @@ class AgentExecutionServiceTest {
     }
 
     @Test
+    fun specialUseForegroundTypeIsOnlySelectedFromApi34() {
+        assertFalse(AgentExecutionService.usesSpecialUseForegroundType(31))
+        assertFalse(AgentExecutionService.usesSpecialUseForegroundType(32))
+        assertFalse(AgentExecutionService.usesSpecialUseForegroundType(33))
+        assertTrue(AgentExecutionService.usesSpecialUseForegroundType(34))
+        assertTrue(AgentExecutionService.usesSpecialUseForegroundType(36))
+    }
+
+    @Test
+    @Config(sdk = [31, 32])
+    fun android12ForegroundUsesPlainStartForegroundOverloadWithoutPromotedExtras() {
+        val controller = Robolectric.buildService(AgentExecutionService::class.java).create()
+        try {
+            val service = controller.get()
+            val notification = requireNotNull(shadowOf(service).lastForegroundNotification)
+            assertTrue(
+                "API 31/32 must not report specialUse foreground type",
+                service.foregroundServiceType != ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+            assertFalse(notification.extras.getBoolean("android.requestPromotedOngoing"))
+            assertNull(notification.extras.getString("android.shortCriticalText"))
+            assertFalse(service.foregroundStartFailed)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
     @Config(sdk = [36])
     fun liveUpdateSeparatesTaskProgressAndChipWithTargetConversationIntent() {
         val context = RuntimeEnvironment.getApplication()

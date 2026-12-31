@@ -49,6 +49,21 @@ class AgentMemoryContextBuilderTest {
         assertEquals("# 项目", context.headingIndex)
     }
 
+    @Test
+    fun unavailableMemoryExposesReasonWithoutClaimingToBeEnabled() {
+        val context = AgentMemoryContextBuilder.unavailable(
+            contextWindow = 128_000,
+            code = "MEMORY_UNAVAILABLE",
+            reason = "无法读取记忆文件",
+        )
+
+        assertFalse(context.enabled)
+        assertEquals("MEMORY_UNAVAILABLE", context.unavailableCode)
+        assertEquals("无法读取记忆文件", context.unavailableReason)
+        assertEquals(8_000, context.coreBudgetChars)
+        assertEquals("", context.coreContent)
+    }
+
     private fun snapshot(content: String): AgentMemorySnapshot = AgentMemorySnapshot(
         content = content,
         revision = "a".repeat(64),

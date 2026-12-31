@@ -10,6 +10,8 @@ internal data class AgentMemoryContext(
     val coreTruncated: Boolean,
     val headingIndex: String,
     val coreBudgetChars: Int,
+    val unavailableCode: String? = null,
+    val unavailableReason: String? = null,
 ) {
     companion object {
         val DISABLED = AgentMemoryContext(
@@ -33,6 +35,23 @@ internal object AgentMemoryContextBuilder {
             lineCount = 0,
         ),
         contextWindow = contextWindow,
+    )
+
+    /** 本地记忆不可用时显式暴露原因，避免把不可用误报为已启用。 */
+    fun unavailable(
+        contextWindow: Int?,
+        code: String,
+        reason: String,
+    ): AgentMemoryContext = AgentMemoryContext(
+        enabled = false,
+        revision = "",
+        byteSize = 0,
+        coreContent = "",
+        coreTruncated = false,
+        headingIndex = "",
+        coreBudgetChars = coreBudgetChars(contextWindow),
+        unavailableCode = code,
+        unavailableReason = reason,
     )
 
     fun build(

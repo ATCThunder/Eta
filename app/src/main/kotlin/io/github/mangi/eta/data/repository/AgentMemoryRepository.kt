@@ -6,7 +6,6 @@ import io.github.mangi.eta.R
 import io.github.mangi.eta.core.AppStrings
 import io.github.mangi.eta.data.datastore.SettingsDataStore
 import java.io.File
-import java.io.IOException
 import java.security.MessageDigest
 import kotlinx.coroutines.flow.Flow
 
@@ -51,6 +50,15 @@ internal sealed interface AgentMemoryWriteResult {
     data class Conflict(val snapshot: AgentMemorySnapshot) : AgentMemoryWriteResult
 }
 
+/** 本地记忆可用性；不可用时携带稳定错误码与可展示原因，避免静默伪装成可用。 */
+internal sealed interface AgentMemoryAvailability {
+    data object Available : AgentMemoryAvailability
+    data class Unavailable(
+        val code: String,
+        val message: String,
+    ) : AgentMemoryAvailability
+}
+
 internal class AgentMemoryException(
     val code: String,
     message: String,
@@ -59,7 +67,7 @@ internal class AgentMemoryException(
 
 /** 单一 MEMORY.md 的有界、原子文件存储。 */
 internal class AgentMemoryStore(
-    rootDir: File,
+    private val rootDir: File,
 ) {
     private val memoryDir = File(rootDir, DIRECTORY_NAME)
     private val atomicFile = AtomicFile(File(memoryDir, FILE_NAME))
@@ -69,17 +77,53 @@ internal class AgentMemoryStore(
         snapshotLocked()
     }
 
+    /** 仅应在 IO 线程调用；探测本地存储可写性与记忆文件可读性。 */
+    fun availability(): AgentMemoryAvailability = synchronized(lock) {
+        if (!rootDir.exists() || !rootDir.isDirectory || !rootDir.canWrite()) {
+            return@synchronized AgentMemoryAvailability.Unavailable(
+                code = "MEMORY_STORAGE_UNAVAILABLE",
+                message = AppStrings.get(R.string.repo_err_memory_read_failed, "无法读取记忆文件"),
+            )
+        }
+        if (memoryDir.exists() && !memoryDir.isDirectory) {
+            return@synchronized AgentMemoryAvailability.Unavailable(
+                code = "MEMORY_STORAGE_UNAVAILABLE",
+                message = AppStrings.get(R.string.repo_err_memory_dir_create_failed, "无法创建记忆目录"),
+            )
+        }
+        return@synchronized try {
+            snapshotLocked()
+            AgentMemoryAvailability.Available
+        } catch (failure: AgentMemoryException) {
+            AgentMemoryAvailability.Unavailable(
+                code = failure.code,
+                message = failure.message
+                    ?: AppStrings.get(R.string.repo_err_memory_read_failed, "无法读取记忆文件"),
+            )
+        }
+    }
+
     fun read(
         query: String? = null,
         startLine: Int = DEFAULT_START_LINE,
         maxChars: Int = DEFAULT_READ_CHARS,
     ): AgentMemoryReadResult = synchronized(lock) {
+        val normalizedQuery = query?.trim().orEmpty()
+        if (normalizedQuery.length > MAX_QUERY_CHARS) {
+            throw AgentMemoryException(
+                code = "MEMORY_QUERY_TOO_LONG",
+                message = AppStrings.get(
+                    R.string.mind_notice_over_limit,
+                    "检索词超过长度上限",
+                ),
+            )
+        }
         val snapshot = snapshotLocked()
         val boundedChars = maxChars.coerceIn(MIN_READ_CHARS, MAX_READ_CHARS)
-        if (query.isNullOrBlank()) {
+        if (normalizedQuery.isEmpty()) {
             page(snapshot, startLine, boundedChars)
         } else {
-            search(snapshot, query.trim(), boundedChars)
+            search(snapshot, normalizedQuery, boundedChars)
         }
     }
 
@@ -88,6 +132,7 @@ internal class AgentMemoryStore(
         if (mutation.revision != current.revision) {
             return@synchronized AgentMemoryWriteResult.Conflict(current)
         }
+        validateMutationContent(mutation)
         val updated = when (mutation) {
             is AgentMemoryMutation.ReplaceRange -> replaceRange(current, mutation)
             is AgentMemoryMutation.Append -> append(current, mutation.content)
@@ -114,7 +159,7 @@ internal class AgentMemoryStore(
         if (!file.exists()) return snapshotOf("")
         val bytes = try {
             atomicFile.openRead().use { it.readBytes() }
-        } catch (throwable: IOException) {
+        } catch (throwable: Exception) {
             throw AgentMemoryException(
                 code = "MEMORY_READ_FAILED",
                 message = AppStrings.get(
@@ -159,7 +204,7 @@ internal class AgentMemoryStore(
         }
         val output = try {
             atomicFile.startWrite()
-        } catch (throwable: IOException) {
+        } catch (throwable: Exception) {
             throw AgentMemoryException(
                 code = "MEMORY_WRITE_FAILED",
                 message = AppStrings.get(
@@ -181,6 +226,23 @@ internal class AgentMemoryStore(
                     "无法保存记忆文件",
                 ),
                 cause = throwable,
+            )
+        }
+    }
+
+    private fun validateMutationContent(mutation: AgentMemoryMutation) {
+        val content = when (mutation) {
+            is AgentMemoryMutation.ReplaceRange -> mutation.content
+            is AgentMemoryMutation.Append -> mutation.content
+            is AgentMemoryMutation.Clear -> return
+        }
+        if (content.length > MAX_WRITE_CONTENT_CHARS) {
+            throw AgentMemoryException(
+                code = "MEMORY_CONTENT_TOO_LONG",
+                message = AppStrings.get(
+                    R.string.mind_notice_over_limit,
+                    "单次写入内容超过 $MAX_WRITE_CONTENT_CHARS 字上限",
+                ),
             )
         }
     }
@@ -318,6 +380,7 @@ internal class AgentMemoryStore(
         const val MAX_READ_CHARS = 32_000
         const val MIN_READ_CHARS = 1
         const val MAX_WRITE_CONTENT_CHARS = 3_500
+        const val MAX_QUERY_CHARS = 500
         private const val DIRECTORY_NAME = "memory"
         private const val FILE_NAME = "MEMORY.md"
         private const val DEFAULT_START_LINE = 1
@@ -329,10 +392,22 @@ internal object AgentMemoryRepository {
     @Volatile
     private lateinit var store: AgentMemoryStore
 
+    @Synchronized
     fun init(context: Context) {
         if (!::store.isInitialized) {
             store = AgentMemoryStore(context.applicationContext.filesDir)
         }
+    }
+
+    /** 仅应在 IO 线程调用；本地记忆未初始化或不可读写时返回明确原因。 */
+    fun availability(): AgentMemoryAvailability {
+        if (!::store.isInitialized) {
+            return AgentMemoryAvailability.Unavailable(
+                code = "MEMORY_UNAVAILABLE",
+                message = AppStrings.get(R.string.repo_err_memory_read_failed, "无法读取记忆文件"),
+            )
+        }
+        return store.availability()
     }
 
     fun snapshot(): AgentMemorySnapshot {
@@ -371,8 +446,11 @@ internal object AgentMemoryRepository {
     suspend fun setEnabled(enabled: Boolean) = SettingsDataStore.setMemoryEnabled(enabled)
 
     private fun ensureInitialized() {
-        check(::store.isInitialized) {
-            "AgentMemoryRepository.init(context) must be called in Application.onCreate()"
+        if (!::store.isInitialized) {
+            throw AgentMemoryException(
+                code = "MEMORY_UNAVAILABLE",
+                message = AppStrings.get(R.string.repo_err_memory_read_failed, "无法读取记忆文件"),
+            )
         }
     }
 }

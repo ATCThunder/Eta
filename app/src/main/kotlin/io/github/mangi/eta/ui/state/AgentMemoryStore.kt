@@ -21,6 +21,7 @@ import io.github.mangi.eta.data.mind.MindVaultRepository
 import io.github.mangi.eta.data.mind.MindVolume
 import io.github.mangi.eta.data.mind.MindVolumeSnapshot
 import io.github.mangi.eta.data.mind.MindWriteResult
+import io.github.mangi.eta.data.repository.AgentMemoryAvailability
 import io.github.mangi.eta.data.repository.AgentMemoryException
 import io.github.mangi.eta.data.repository.AgentMemoryRepository
 import io.github.mangi.eta.data.repository.RuntimeConfigRepository
@@ -53,6 +54,7 @@ internal class AgentMemoryStore(
     private val appContext = context.applicationContext
     private var hasLoadedOnce = false
     private var observersStarted = false
+    private var pendingRetry: (() -> Unit)? = null
 
     private val callbacks = MindStudioCallbacks(
         onSelectVolume = ::selectVolume,
@@ -73,6 +75,7 @@ internal class AgentMemoryStore(
         onSetMultiSourceEnabled = ::setMultiSourceEnabled,
         onSetProactiveNotificationsEnabled = ::setProactiveNotificationsEnabled,
         onUpdateExcludedPackages = ::updateExcludedPackages,
+        onRetry = ::retryLastFailure,
     )
 
     var memoryState by mutableStateOf(AgentMemoryUiState(callbacks = callbacks))
@@ -80,23 +83,36 @@ internal class AgentMemoryStore(
 
     fun refreshMemory() {
         ensureObserversStarted()
-        if (!hasLoadedOnce) {
-            memoryState = memoryState.copy(isLoading = true, notice = null, callbacks = callbacks)
-        }
+        pendingRetry = null
+        memoryState = memoryState.copy(
+            isLoading = if (!hasLoadedOnce) true else memoryState.isLoading,
+            notice = null,
+            canRetry = false,
+            callbacks = callbacks,
+        )
         scope.launch(Dispatchers.IO) {
             runCatching {
                 SettingsDataStore.init(appContext)
                 AgentMemoryRepository.init(appContext)
+                when (val availability = AgentMemoryRepository.availability()) {
+                    AgentMemoryAvailability.Available -> Unit
+                    is AgentMemoryAvailability.Unavailable -> throw AgentMemoryException(
+                        code = availability.code,
+                        message = availability.message,
+                    )
+                }
                 val snapshots = MindVolume.entries.associateWith { vol ->
                     MindVaultRepository.snapshot(appContext, vol)
                 }
                 val memoryEnabled = AgentMemoryRepository.isEnabled()
                 val mindSettings = SettingsDataStore.mindSettings()
-                val contextWindow = RuntimeConfigRepository.currentRuntimeConfig()?.contextWindow
+                val contextWindow = runCatching {
+                    RuntimeConfigRepository.currentRuntimeConfig()?.contextWindow
+                }.getOrNull()
                 val coreBudget = AgentMemoryContextBuilder.coreBudgetChars(contextWindow)
-                val briefs = loadBriefSummaries()
+                val briefs = runCatching { loadBriefSummaries() }.getOrDefault(emptyList())
                 val activeVolume = withContext(Dispatchers.Main) { memoryState.activeVolume }
-                val history = loadHistoryEntries(activeVolume)
+                val history = runCatching { loadHistoryEntries(activeVolume) }.getOrDefault(emptyList())
                 LoadedVaultBundle(
                     snapshots = snapshots,
                     memoryEnabled = memoryEnabled,
@@ -119,10 +135,15 @@ internal class AgentMemoryStore(
                             )
                         }
                         hasLoadedOnce = true
+                        pendingRetry = null
                         val currentVol = updatedVolumes.getValue(memoryState.activeVolume)
                         memoryState = memoryState.copy(
                             enabled = bundle.memoryEnabled,
                             isLoading = false,
+                            notice = null,
+                            unavailableCode = null,
+                            unavailableReason = null,
+                            canRetry = false,
                             draft = currentVol.draft,
                             savedContent = currentVol.savedContent,
                             draftBytes = currentVol.draftBytes,
@@ -142,11 +163,17 @@ internal class AgentMemoryStore(
                         "Agent mind studio load failed: type=${throwable.safeLogType()}"
                     }
                     withContext(Dispatchers.Main) {
+                        val notice = resolveSafeErrorNotice(
+                            throwable = throwable,
+                            fallbackRes = R.string.state_ui_failed_to_read_memory_please_try_again_later_caeaa6,
+                        )
+                        pendingRetry = { refreshMemory() }
                         memoryState = memoryState.copy(
                             isLoading = false,
-                            notice = appContext.getString(
-                                R.string.state_ui_failed_to_read_memory_please_try_again_later_caeaa6,
-                            ),
+                            notice = notice,
+                            unavailableCode = resolveErrorCode(throwable),
+                            unavailableReason = notice,
+                            canRetry = true,
                             callbacks = callbacks,
                         )
                     }
@@ -248,6 +275,8 @@ internal class AgentMemoryStore(
     }
 
     fun setMemoryEnabled(enabled: Boolean) {
+        pendingRetry = null
+        memoryState = memoryState.copy(notice = null, canRetry = false, callbacks = callbacks)
         scope.launch(Dispatchers.IO) {
             runCatching {
                 AgentMemoryRepository.init(appContext)
@@ -255,16 +284,25 @@ internal class AgentMemoryStore(
             }.fold(
                 onSuccess = {
                     withContext(Dispatchers.Main) {
-                        memoryState = memoryState.copy(enabled = enabled, notice = null, callbacks = callbacks)
+                        pendingRetry = null
+                        memoryState = memoryState.copy(
+                            enabled = enabled,
+                            notice = null,
+                            canRetry = false,
+                            callbacks = callbacks,
+                        )
                     }
                 },
                 onFailure = { throwable ->
+                    if (throwable is CancellationException) throw throwable
                     AndroidAgentLogger.warnThrottled("agent_memory_toggle_failed") {
                         "Agent memory setting update failed: type=${throwable.safeLogType()}"
                     }
                     withContext(Dispatchers.Main) {
+                        pendingRetry = { setMemoryEnabled(enabled) }
                         memoryState = memoryState.copy(
                             notice = appContext.getString(R.string.state_ui_memory_switch_failed_to_save_83b5d6),
+                            canRetry = true,
                             callbacks = callbacks,
                         )
                     }
@@ -278,7 +316,8 @@ internal class AgentMemoryStore(
         val volume = memoryState.activeVolume
         val target = memoryState.draft
         val expectedRevision = memoryState.volumes[volume]?.savedRevision.orEmpty()
-        memoryState = memoryState.copy(isSaving = true, notice = null, callbacks = callbacks)
+        pendingRetry = null
+        memoryState = memoryState.copy(isSaving = true, notice = null, canRetry = false, callbacks = callbacks)
         scope.launch(Dispatchers.IO) {
             runCatching {
                 val writeResult = if (expectedRevision.isNotBlank()) {
@@ -301,11 +340,12 @@ internal class AgentMemoryStore(
                         reason = "manual_edit",
                     )
                 }
-                val history = loadHistoryEntries(volume)
+                val history = runCatching { loadHistoryEntries(volume) }.getOrNull()
                 writeResult to history
             }.fold(
                 onSuccess = { (result, history) ->
                     withContext(Dispatchers.Main) {
+                        val effectiveHistory = history ?: memoryState.historyEntries
                         when (result) {
                             is MindWriteResult.Success -> {
                                 val currentVol = memoryState.volumes[volume]
@@ -315,7 +355,7 @@ internal class AgentMemoryStore(
                                     draftOverride = if (userTypedMore) currentVol.draft else null,
                                     preserveConflict = false,
                                 )
-                                applyVolumeUpdateOnMain(volume, nextVol, history)
+                                applyVolumeUpdateOnMain(volume, nextVol, effectiveHistory)
                                 Toast.makeText(
                                     appContext,
                                     appContext.getString(R.string.mind_notice_saved),
@@ -334,22 +374,25 @@ internal class AgentMemoryStore(
                                     draftOverride = effectiveDraft,
                                     preserveConflict = true,
                                 )
-                                applyVolumeUpdateOnMain(volume, conflictedVol, history)
+                                applyVolumeUpdateOnMain(volume, conflictedVol, effectiveHistory)
                             }
                         }
                     }
                 },
                 onFailure = { throwable ->
+                    if (throwable is CancellationException) throw throwable
                     AndroidAgentLogger.warnThrottled("agent_memory_ui_save_failed") {
                         "Agent mind volume save failed: volume=${volume.wireName} type=${throwable.safeLogType()}"
                     }
                     withContext(Dispatchers.Main) {
+                        pendingRetry = { saveMemory() }
                         memoryState = memoryState.copy(
                             isSaving = false,
                             notice = resolveSafeErrorNotice(
                                 throwable = throwable,
                                 fallbackRes = R.string.mind_notice_save_failed,
                             ),
+                            canRetry = true,
                             callbacks = callbacks,
                         )
                     }
@@ -359,11 +402,12 @@ internal class AgentMemoryStore(
     }
 
     fun clearMemory() {
-        if (memoryState.isSaving) return
+        if (memoryState.isSaving || !memoryState.isAvailable) return
         val volume = memoryState.activeVolume
         val clearedContent = MindMarkdownStructuredCodec.defaultSkeleton(volume)
         val expectedRevision = memoryState.volumes[volume]?.savedRevision.orEmpty()
-        memoryState = memoryState.copy(isSaving = true, notice = null, callbacks = callbacks)
+        pendingRetry = null
+        memoryState = memoryState.copy(isSaving = true, notice = null, canRetry = false, callbacks = callbacks)
         scope.launch(Dispatchers.IO) {
             runCatching {
                 val baseRevision = expectedRevision.ifBlank {
@@ -377,15 +421,16 @@ internal class AgentMemoryStore(
                     trustLevel = MindTrustLevel.T0_USER_DIRECT,
                     reason = "manual_clear",
                 )
-                val history = loadHistoryEntries(volume)
+                val history = runCatching { loadHistoryEntries(volume) }.getOrNull()
                 result to history
             }.fold(
                 onSuccess = { (result, history) ->
                     withContext(Dispatchers.Main) {
+                        val effectiveHistory = history ?: memoryState.historyEntries
                         when (result) {
                             is MindWriteResult.Success -> {
                                 val nextVol = projectVolumeState(result.snapshot)
-                                applyVolumeUpdateOnMain(volume, nextVol, history)
+                                applyVolumeUpdateOnMain(volume, nextVol, effectiveHistory)
                                 Toast.makeText(
                                     appContext,
                                     appContext.getString(R.string.state_ui_memory_cleared_b415bb),
@@ -398,22 +443,25 @@ internal class AgentMemoryStore(
                                     draftOverride = memoryState.volumes[volume]?.draft,
                                     preserveConflict = true,
                                 )
-                                applyVolumeUpdateOnMain(volume, conflictedVol, history)
+                                applyVolumeUpdateOnMain(volume, conflictedVol, effectiveHistory)
                             }
                         }
                     }
                 },
                 onFailure = { throwable ->
+                    if (throwable is CancellationException) throw throwable
                     AndroidAgentLogger.warnThrottled("agent_memory_ui_clear_failed") {
                         "Agent mind volume clear failed: volume=${volume.wireName} type=${throwable.safeLogType()}"
                     }
                     withContext(Dispatchers.Main) {
+                        pendingRetry = { clearMemory() }
                         memoryState = memoryState.copy(
                             isSaving = false,
                             notice = resolveSafeErrorNotice(
                                 throwable = throwable,
                                 fallbackRes = R.string.state_ui_memory_clearing_failed_7f0aba,
                             ),
+                            canRetry = true,
                             callbacks = callbacks,
                         )
                     }
@@ -425,7 +473,8 @@ internal class AgentMemoryStore(
     private fun addStructuredItem(volume: MindVolume, sectionTitle: String, text: String) {
         val cleaned = text.trim()
         if (cleaned.isEmpty() || memoryState.isSaving) return
-        memoryState = memoryState.copy(isSaving = true, notice = null, callbacks = callbacks)
+        pendingRetry = null
+        memoryState = memoryState.copy(isSaving = true, notice = null, canRetry = false, callbacks = callbacks)
         scope.launch(Dispatchers.IO) {
             runCatching {
                 val result = MindVaultRepository.upsertSectionItem(
@@ -437,12 +486,16 @@ internal class AgentMemoryStore(
                     trustLevel = MindTrustLevel.T0_USER_DIRECT,
                     reason = "manual_add",
                 )
-                val history = loadHistoryEntries(volume)
+                val history = runCatching { loadHistoryEntries(volume) }.getOrNull()
                 result to history
             }.fold(
                 onSuccess = { (result, history) ->
                     withContext(Dispatchers.Main) {
-                        handleStructuredWriteResult(volume, result, history)
+                        handleStructuredWriteResult(
+                            volume = volume,
+                            result = result,
+                            history = history ?: memoryState.historyEntries,
+                        )
                     }
                 },
                 onFailure = { throwable ->
@@ -451,9 +504,11 @@ internal class AgentMemoryStore(
                         "Mind structured item add failed: type=${throwable.safeLogType()}"
                     }
                     withContext(Dispatchers.Main) {
+                        pendingRetry = { addStructuredItem(volume, sectionTitle, cleaned) }
                         memoryState = memoryState.copy(
                             isSaving = false,
                             notice = resolveSafeErrorNotice(throwable, R.string.mind_notice_save_failed),
+                            canRetry = true,
                             callbacks = callbacks,
                         )
                     }
@@ -466,7 +521,8 @@ internal class AgentMemoryStore(
         val cleaned = newText.trim()
         if (cleaned.isEmpty() || memoryState.isSaving) return
         val expectedRevision = memoryState.volumes[volume]?.savedRevision?.takeIf { it.isNotBlank() }
-        memoryState = memoryState.copy(isSaving = true, notice = null, callbacks = callbacks)
+        pendingRetry = null
+        memoryState = memoryState.copy(isSaving = true, notice = null, canRetry = false, callbacks = callbacks)
         scope.launch(Dispatchers.IO) {
             runCatching {
                 val result = MindVaultRepository.replaceSectionItem(
@@ -481,17 +537,18 @@ internal class AgentMemoryStore(
                     trustLevel = MindTrustLevel.T0_USER_DIRECT,
                     reason = "manual_edit",
                 )
-                val history = loadHistoryEntries(volume)
+                val history = runCatching { loadHistoryEntries(volume) }.getOrNull()
                 result to history
             }.fold(
                 onSuccess = { (result, history) ->
                     withContext(Dispatchers.Main) {
+                        val effectiveHistory = history ?: memoryState.historyEntries
                         when (result) {
                             is MindWriteResult.Success -> {
-                                applyVolumeUpdateOnMain(volume, projectVolumeState(result.snapshot), history)
+                                applyVolumeUpdateOnMain(volume, projectVolumeState(result.snapshot), effectiveHistory)
                             }
                             is MindWriteResult.Conflict -> {
-                                applyVolumeUpdateOnMain(volume, projectVolumeState(result.snapshot), history)
+                                applyVolumeUpdateOnMain(volume, projectVolumeState(result.snapshot), effectiveHistory)
                                 memoryState = memoryState.copy(
                                     notice = appContext.getString(R.string.mind_notice_conflict_reloaded),
                                     callbacks = callbacks,
@@ -506,9 +563,11 @@ internal class AgentMemoryStore(
                         "Mind structured item edit failed: type=${throwable.safeLogType()}"
                     }
                     withContext(Dispatchers.Main) {
+                        pendingRetry = { editStructuredItem(volume, item, cleaned) }
                         memoryState = memoryState.copy(
                             isSaving = false,
                             notice = resolveSafeErrorNotice(throwable, R.string.mind_notice_save_failed),
+                            canRetry = true,
                             callbacks = callbacks,
                         )
                     }
@@ -520,7 +579,8 @@ internal class AgentMemoryStore(
     private fun forgetStructuredItem(volume: MindVolume, item: MindStructuredItemUi) {
         if (memoryState.isSaving) return
         val expectedRevision = memoryState.volumes[volume]?.savedRevision?.takeIf { it.isNotBlank() }
-        memoryState = memoryState.copy(isSaving = true, notice = null, callbacks = callbacks)
+        pendingRetry = null
+        memoryState = memoryState.copy(isSaving = true, notice = null, canRetry = false, callbacks = callbacks)
         scope.launch(Dispatchers.IO) {
             runCatching {
                 MindVaultRepository.deleteSectionItem(
@@ -544,8 +604,8 @@ internal class AgentMemoryStore(
                 val snapshots = MindVolume.entries.associateWith { vol ->
                     MindVaultRepository.snapshot(appContext, vol)
                 }
-                val briefs = loadBriefSummaries()
-                val history = loadHistoryEntries(volume)
+                val briefs = runCatching { loadBriefSummaries() }.getOrNull()
+                val history = runCatching { loadHistoryEntries(volume) }.getOrNull()
                 Triple(snapshots, briefs, history)
             }.fold(
                 onSuccess = { (snapshots, briefs, history) ->
@@ -554,16 +614,20 @@ internal class AgentMemoryStore(
                             projectVolumeState(snapshots.getValue(vol))
                         }
                         val activeVol = nextVolumes.getValue(memoryState.activeVolume)
+                        pendingRetry = null
                         memoryState = memoryState.copy(
                             isSaving = false,
+                            canRetry = false,
+                            unavailableCode = null,
+                            unavailableReason = null,
                             draft = activeVol.draft,
                             savedContent = activeVol.savedContent,
                             draftBytes = activeVol.draftBytes,
                             maxBytes = activeVol.maxBytes,
                             volumes = nextVolumes,
-                            briefs = briefs,
+                            briefs = briefs ?: memoryState.briefs,
                             historyEntries = if (memoryState.activeVolume == volume) {
-                                history
+                                history ?: memoryState.historyEntries
                             } else {
                                 memoryState.historyEntries
                             },
@@ -577,13 +641,16 @@ internal class AgentMemoryStore(
                     }
                 },
                 onFailure = { throwable ->
+                    if (throwable is CancellationException) throw throwable
                     AndroidAgentLogger.warnThrottled("mind_item_forget_failed") {
                         "Mind cascade forget failed: type=${throwable.safeLogType()}"
                     }
                     withContext(Dispatchers.Main) {
+                        pendingRetry = { forgetStructuredItem(volume, item) }
                         memoryState = memoryState.copy(
                             isSaving = false,
                             notice = resolveSafeErrorNotice(throwable, R.string.mind_notice_save_failed),
+                            canRetry = true,
                             callbacks = callbacks,
                         )
                     }
@@ -611,7 +678,8 @@ internal class AgentMemoryStore(
     private fun rollbackHistory(volume: MindVolume, snapshotId: String) {
         if (memoryState.isSaving) return
         val expectedRevision = memoryState.volumes[volume]?.savedRevision?.takeIf { it.isNotBlank() }
-        memoryState = memoryState.copy(isSaving = true, notice = null, callbacks = callbacks)
+        pendingRetry = null
+        memoryState = memoryState.copy(isSaving = true, notice = null, canRetry = false, callbacks = callbacks)
         scope.launch(Dispatchers.IO) {
             runCatching {
                 val result = MindVaultRepository.rollbackToHistory(
@@ -620,15 +688,16 @@ internal class AgentMemoryStore(
                     snapshotId = snapshotId,
                     expectedCurrentRevision = expectedRevision,
                 )
-                val history = loadHistoryEntries(volume)
+                val history = runCatching { loadHistoryEntries(volume) }.getOrNull()
                 result to history
             }.fold(
                 onSuccess = { (result, history) ->
                     withContext(Dispatchers.Main) {
+                        val effectiveHistory = history ?: memoryState.historyEntries
                         when (result) {
                             is MindWriteResult.Success -> {
                                 val nextVol = projectVolumeState(result.snapshot)
-                                applyVolumeUpdateOnMain(volume, nextVol, history)
+                                applyVolumeUpdateOnMain(volume, nextVol, effectiveHistory)
                                 Toast.makeText(
                                     appContext,
                                     appContext.getString(R.string.mind_notice_rolled_back),
@@ -641,8 +710,10 @@ internal class AgentMemoryStore(
                                     draftOverride = memoryState.volumes[volume]?.draft,
                                     preserveConflict = true,
                                 )
+                                pendingRetry = null
                                 memoryState = memoryState.copy(
                                     isSaving = false,
+                                    canRetry = false,
                                     volumes = memoryState.volumes + (volume to conflicted),
                                     callbacks = callbacks,
                                 )
@@ -651,13 +722,16 @@ internal class AgentMemoryStore(
                     }
                 },
                 onFailure = { throwable ->
+                    if (throwable is CancellationException) throw throwable
                     AndroidAgentLogger.warnThrottled("mind_history_rollback_failed") {
                         "Mind history rollback failed: type=${throwable.safeLogType()}"
                     }
                     withContext(Dispatchers.Main) {
+                        pendingRetry = { rollbackHistory(volume, snapshotId) }
                         memoryState = memoryState.copy(
                             isSaving = false,
                             notice = resolveSafeErrorNotice(throwable, R.string.mind_notice_rollback_failed),
+                            canRetry = true,
                             callbacks = callbacks,
                         )
                     }
@@ -668,8 +742,24 @@ internal class AgentMemoryStore(
 
     private fun reloadVolumeAfterConflict(volume: MindVolume) {
         scope.launch(Dispatchers.IO) {
-            val snap = runCatching { MindVaultRepository.snapshot(appContext, volume) }.getOrNull()
-                ?: return@launch
+            val result = runCatching { MindVaultRepository.snapshot(appContext, volume) }
+            val snap = result.getOrNull()
+            if (snap == null) {
+                val throwable = result.exceptionOrNull() ?: return@launch
+                if (throwable is CancellationException) throw throwable
+                AndroidAgentLogger.warnThrottled("mind_conflict_reload_failed") {
+                    "Mind conflict reload failed: type=${throwable.safeLogType()}"
+                }
+                withContext(Dispatchers.Main) {
+                    pendingRetry = { reloadVolumeAfterConflict(volume) }
+                    memoryState = memoryState.copy(
+                        notice = resolveSafeErrorNotice(throwable, R.string.mind_notice_save_failed),
+                        canRetry = true,
+                        callbacks = callbacks,
+                    )
+                }
+                return@launch
+            }
             val history = runCatching { loadHistoryEntries(volume) }.getOrDefault(emptyList())
             withContext(Dispatchers.Main) {
                 val refreshed = projectVolumeState(snap, draftOverride = null, preserveConflict = false)
@@ -843,6 +933,15 @@ internal class AgentMemoryStore(
         memoryState = memoryState.copy(notice = null, callbacks = callbacks)
     }
 
+    /** 重试上一次失败的加载/保存/清空等操作；失败状态与草稿在此之前保持不动。 */
+    fun retryLastFailure() {
+        if (memoryState.isSaving) return
+        val retry = pendingRetry ?: return
+        pendingRetry = null
+        memoryState = memoryState.copy(notice = null, canRetry = false, callbacks = callbacks)
+        retry()
+    }
+
     private fun handleStructuredWriteResult(
         volume: MindVolume,
         result: MindWriteResult,
@@ -867,8 +966,12 @@ internal class AgentMemoryStore(
     ) {
         val updatedVolumes = memoryState.volumes + (volume to nextVol)
         val isActive = memoryState.activeVolume == volume
+        pendingRetry = null
         memoryState = memoryState.copy(
             isSaving = false,
+            canRetry = false,
+            unavailableCode = null,
+            unavailableReason = null,
             draft = if (isActive) nextVol.draft else memoryState.draft,
             savedContent = if (isActive) nextVol.savedContent else memoryState.savedContent,
             draftBytes = if (isActive) nextVol.draftBytes else memoryState.draftBytes,
@@ -913,9 +1016,24 @@ internal class AgentMemoryStore(
             "MEMORY_TOO_LARGE",
             "MIND_VOLUME_TOO_LARGE",
             "MIND_BRIEF_TOO_LARGE",
+            "MEMORY_CONTENT_TOO_LONG",
+            "MEMORY_QUERY_TOO_LONG",
             -> appContext.getString(R.string.mind_notice_over_limit)
-            else -> appContext.getString(fallbackRes)
+            else -> {
+                val explicit = when (throwable) {
+                    is MindVaultException -> throwable.message
+                    is AgentMemoryException -> throwable.message
+                    else -> null
+                }
+                explicit?.takeIf { it.isNotBlank() } ?: appContext.getString(fallbackRes)
+            }
         }
+    }
+
+    private fun resolveErrorCode(throwable: Throwable): String = when (throwable) {
+        is MindVaultException -> throwable.code
+        is AgentMemoryException -> throwable.code
+        else -> "MEMORY_UNAVAILABLE"
     }
 
     private data class LoadedVaultBundle(

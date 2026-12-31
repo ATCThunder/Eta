@@ -14,6 +14,7 @@ import android.os.Message
 import android.os.Messenger
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
+import androidx.core.os.BundleCompat
 import io.github.mangi.eta.agent.model.AgentConversationCodec
 import io.github.mangi.eta.agent.model.provider.AgentModelClient
 import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
@@ -439,8 +440,8 @@ internal object AgentRuntimeWire {
     fun incomingRunRequestFromBundle(bundle: Bundle): IncomingRunRequest {
         val images = mutableListOf<WireImage>()
         try {
-            bundle.getParcelableArrayList(KEY_IMAGES, Bundle::class.java).orEmpty().forEach { image ->
-                val descriptor = image.getParcelable(KEY_IMAGE_FD, ParcelFileDescriptor::class.java)
+            BundleCompat.getParcelableArrayList(bundle, KEY_IMAGES, Bundle::class.java).orEmpty().forEach { image ->
+                val descriptor = BundleCompat.getParcelable(image, KEY_IMAGE_FD, ParcelFileDescriptor::class.java)
                 val reference = image.getString(KEY_IMAGE_URL)
                     ?: image.getString(KEY_DATA_URL) // 兼容升级前仍内联 data URL 的入口进程。
                 require((reference == null) xor (descriptor == null)) {
@@ -495,12 +496,12 @@ internal object AgentRuntimeWire {
 
     private fun duplicateImageDescriptorsForLocalSend(bundle: Bundle): Bundle {
         val copy = Bundle(bundle)
-        val images = bundle.getParcelableArrayList(KEY_IMAGES, Bundle::class.java) ?: return copy
+        val images = BundleCompat.getParcelableArrayList(bundle, KEY_IMAGES, Bundle::class.java) ?: return copy
         val copiedImages = ArrayList<Bundle>(images.size)
         try {
             images.forEach { image ->
                 val imageCopy = Bundle(image)
-                image.getParcelable(KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.let { fd ->
+                BundleCompat.getParcelable(image, KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.let { fd ->
                     imageCopy.putParcelable(KEY_IMAGE_FD, fd.dup())
                 }
                 copiedImages += imageCopy
@@ -509,7 +510,9 @@ internal object AgentRuntimeWire {
             return copy
         } catch (throwable: Throwable) {
             copiedImages.forEach { image ->
-                runCatching { image.getParcelable(KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.close() }
+                runCatching {
+                    BundleCompat.getParcelable(image, KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.close()
+                }
             }
             throw throwable
         }
@@ -519,8 +522,16 @@ internal object AgentRuntimeWire {
     fun closeImageDescriptors(bundle: Bundle?) {
         bundle?.let(AgentWireText::close)
         runCatching {
-            bundle?.getParcelableArrayList(KEY_IMAGES, Bundle::class.java).orEmpty().forEach { image ->
-                image.getParcelable(KEY_IMAGE_FD, ParcelFileDescriptor::class.java)?.close()
+            bundle?.let { imagesBundle ->
+                BundleCompat.getParcelableArrayList(imagesBundle, KEY_IMAGES, Bundle::class.java)
+                    .orEmpty()
+                    .forEach { image ->
+                        BundleCompat.getParcelable(
+                            image,
+                            KEY_IMAGE_FD,
+                            ParcelFileDescriptor::class.java,
+                        )?.close()
+                    }
             }
         }
     }
@@ -641,7 +652,7 @@ internal object AgentRuntimeWire {
                 customBody = decodeCustomBody(bundle.getString(KEY_CUSTOM_BODY_JSON))
             ),
             history = if (!readText) emptyList() else AgentWireText.read(bundle, "history_json")?.let(AgentConversationCodec::decodeTranscript)
-                ?: bundle.getParcelableArrayList(KEY_HISTORY, Bundle::class.java).orEmpty().map { message ->
+                ?: BundleCompat.getParcelableArrayList(bundle, KEY_HISTORY, Bundle::class.java).orEmpty().map { message ->
                 AgentModelClient.ConversationMessage(
                     role = message.getString(KEY_ROLE).orEmpty(),
                     content = message.getString(KEY_CONTENT).orEmpty(),
@@ -752,7 +763,7 @@ internal object AgentRuntimeWire {
     }
 
     fun completedRunsFromBundle(bundle: Bundle): List<CompletedRun> =
-        bundle.getParcelableArrayList(KEY_RESULTS, Bundle::class.java)
+        BundleCompat.getParcelableArrayList(bundle, KEY_RESULTS, Bundle::class.java)
             .orEmpty()
             .map(::completedRunFromBundle)
 
@@ -773,7 +784,7 @@ internal object AgentRuntimeWire {
     }
 
     fun activeRunsFromBundle(bundle: Bundle): List<ActiveRunSnapshot> =
-        bundle.getParcelableArrayList("active_runs", Bundle::class.java).orEmpty().mapNotNull { item ->
+        BundleCompat.getParcelableArrayList(bundle, "active_runs", Bundle::class.java).orEmpty().mapNotNull { item ->
             val runId = runIdFromBundle(item).takeIf(String::isNotBlank) ?: return@mapNotNull null
             ActiveRunSnapshot(
                 runId = runId,

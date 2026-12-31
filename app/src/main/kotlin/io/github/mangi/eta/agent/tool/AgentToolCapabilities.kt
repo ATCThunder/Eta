@@ -12,11 +12,32 @@ import io.github.mangi.eta.agent.appfunctions.AppFunctionsTool
 import io.github.mangi.eta.agent.device.AgentNotificationHistoryService
 import io.github.mangi.eta.agent.device.RootAccessState
 import io.github.mangi.eta.agent.device.RootAccess
+import io.github.mangi.eta.core.platform.PlatformCapabilities
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 import io.github.mangi.eta.agent.tool.device.SystemStateControls
 import io.github.mangi.eta.agent.tool.personal.AgentPersonalContextTools
+
+/**
+ * 工具运行档：Android 12 核心档只暴露聊天上下文、Skills 与持久记忆；
+ * 高版本扩展档保留既有设备、终端、浏览器、GUI、生图与主动心智能力。
+ */
+internal enum class AgentToolProfile {
+    ANDROID12_CORE,
+    HIGH_VERSION_EXTENDED,
+    ;
+
+    companion object {
+        /** 扩展运行档门槛的唯一来源是平台能力合同，避免两处 SDK 判断漂移。 */
+        fun forSdk(sdkInt: Int): AgentToolProfile =
+            if (PlatformCapabilities { sdkInt }.supportsExtendedRuntime) {
+                HIGH_VERSION_EXTENDED
+            } else {
+                ANDROID12_CORE
+            }
+    }
+}
 
 /** 每轮冻结的运行条件；不包含用户开关，也不触发授权请求。 */
 internal data class AgentToolCapabilities(
@@ -39,11 +60,15 @@ internal data class AgentToolCapabilities(
     val appFunctionsNativeReady: Boolean = false,
     /** `null` 表示测试/未扫描默认态；空列表表示本机实测无支持 AppFunctions 的应用（模型目录隐藏以保零开销）。 */
     val appFunctionProviders: List<String>? = null,
+    val toolProfile: AgentToolProfile = AgentToolProfile.HIGH_VERSION_EXTENDED,
 ) {
     val appFunctionsAvailable: Boolean
         get() = appFunctionsSdkSupported && (rootAvailable || appFunctionsNativeReady)
 
     fun unavailableCode(name: String): String? {
+        if (!AgentToolRequirements.supportsProfile(name, toolProfile)) {
+            return "UNSUPPORTED_PLATFORM_FEATURE"
+        }
         AgentConsolidatedTools.find(name)?.let { spec ->
             val codes = spec.members.map { unavailableCode(it.legacyName) }
             if (codes.any { it == null }) return null
@@ -96,6 +121,7 @@ internal data class AgentToolCapabilities(
             for (index in 0 until rootProjected.length()) {
                 val tool = rootProjected.getJSONObject(index)
                 val name = tool.getJSONObject("function").getString("name")
+                if (!AgentToolRequirements.supportsProfile(name, toolProfile)) continue
                 val projectedTool = if (AgentConsolidatedTools.find(name) != null) {
                     AgentConsolidatedTools.filterTool(tool) { member ->
                         unavailableCode(member.legacyName) == null
@@ -172,6 +198,7 @@ internal data class AgentToolCapabilities(
 
         fun capture(context: Context): AgentToolCapabilities {
             val root = RootAccess.state.value
+            val appFunctionsSdkSupported = PlatformCapabilities().supportsAppFunctions
             return AgentToolCapabilities(
                 rootAvailable = root.isGranted,
                 rootState = root,
@@ -192,13 +219,14 @@ internal data class AgentToolCapabilities(
                 hotspotAvailable = Build.VERSION.SDK_INT >= 36,
                 nfcAvailable = context.packageManager.hasSystemFeature(PackageManager.FEATURE_NFC),
                 nightLightAvailable = context.resources.getIdentifier("config_nightDisplayAvailable", "bool", "android").let { it != 0 && context.resources.getBoolean(it) },
-                appFunctionsSdkSupported = Build.VERSION.SDK_INT >= 36,
-                appFunctionsNativeReady = AppFunctionNativeBridge.isNativeReady(context),
-                appFunctionProviders = if (Build.VERSION.SDK_INT >= 36) {
+                appFunctionsSdkSupported = appFunctionsSdkSupported,
+                appFunctionsNativeReady = appFunctionsSdkSupported && AppFunctionNativeBridge.isNativeReady(context),
+                appFunctionProviders = if (appFunctionsSdkSupported) {
                     AppFunctionNativeBridge.listInstalledProviderPackages(context)
                 } else {
                     emptyList()
                 },
+                toolProfile = AgentToolProfile.forSdk(Build.VERSION.SDK_INT),
             )
         }
     }

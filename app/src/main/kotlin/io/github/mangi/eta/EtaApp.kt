@@ -9,7 +9,10 @@ import io.github.libxposed.service.XposedServiceHelper
 import io.github.mangi.eta.agent.browser.BrowserSessionRegistry
 import io.github.mangi.eta.agent.mcp.server.McpServerHostSettingsRepository
 import io.github.mangi.eta.config.Prefs
+import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.AppStrings
+import io.github.mangi.eta.core.platform.PlatformCapabilities
+import io.github.mangi.eta.core.safeLogType
 import java.util.concurrent.CopyOnWriteArraySet
 
 /**
@@ -24,6 +27,9 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
     internal var container: AppContainer? = null
         private set
 
+    /** 平台能力单一来源；辅助进程只读取 SDK 值，不装配任何主进程依赖。 */
+    internal val platformCapabilities = PlatformCapabilities()
+
     interface ServiceStateListener {
         fun onServiceStateChanged(service: XposedService?)
     }
@@ -35,14 +41,29 @@ class EtaApp : Application(), XposedServiceHelper.OnServiceListener {
         if (!AppProcessPolicy.shouldInitializeFullRuntime(Application.getProcessName(), packageName)) {
             return
         }
-        container = AppContainer(this).also(AppContainer::initialize)
-        McpServerHostSettingsRepository.init(this)
-        XposedServiceHelper.registerListener(this)
+        container = AppContainer(this, platformCapabilities).also(AppContainer::initialize)
+        val extendedProfile = platformCapabilities.extendedProfile
+        if (extendedProfile.mcpServer) {
+            runCatching { McpServerHostSettingsRepository.init(this) }.onFailure { throwable ->
+                AndroidAgentLogger.warn(
+                    "MCP host settings init unavailable: type=${throwable.safeLogType()}",
+                )
+            }
+        }
+        if (extendedProfile.xposedIntegration) {
+            runCatching { XposedServiceHelper.registerListener(this) }.onFailure { throwable ->
+                AndroidAgentLogger.warn(
+                    "Xposed service listener unavailable: type=${throwable.safeLogType()}",
+                )
+            }
+        }
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND &&
+            platformCapabilities.extendedProfile.browser
+        ) {
             BrowserSessionRegistry.releaseIdlePages()
         }
     }

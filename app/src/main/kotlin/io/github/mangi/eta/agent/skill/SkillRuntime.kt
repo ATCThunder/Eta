@@ -7,11 +7,12 @@ import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.safeLogType
 import io.github.mangi.eta.data.db.EtaDatabase
 import io.github.mangi.eta.data.db.SkillRegistryEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 
@@ -25,10 +26,14 @@ private const val INSTALL_STATE_REMOVED_BUILTIN = "removed_builtin"
 
 internal fun isSafeBuiltinSkillInstallation(targetDir: File): Boolean {
     val skillFile = File(targetDir, "SKILL.md")
-    return !Files.isSymbolicLink(targetDir.toPath()) &&
-        !Files.isSymbolicLink(skillFile.toPath()) &&
-        skillFile.isFile
+    return !isSymbolicLinkSafe(targetDir) &&
+        !isSymbolicLinkSafe(skillFile) &&
+        runCatching { skillFile.isFile }.getOrDefault(false)
 }
+
+/** 无法确认链接状态时按符号链接处理，避免把不安全路径继续当作普通目录读取。 */
+internal fun isSymbolicLinkSafe(file: File): Boolean =
+    runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(true)
 
 /** 内置技能 manifest 条目。 */
 private data class BuiltinSkillAsset(
@@ -318,111 +323,215 @@ class SkillIndexService(
             ?: entries.firstOrNull { SkillParser.normalizeSkillLookup(it.rootPath) == normalized }
     }
 
-    fun setSkillEnabled(skillId: String, enabled: Boolean): SkillIndexEntry {
-        return withMutationLock {
-            synchronized(indexLock) {
-                val entry = listSkillsForManagement().firstOrNull { it.id == skillId && it.installed }
-                    ?: throw IllegalArgumentException("未找到已安装 skill：$skillId")
-                require(entry.readable || !enabled) { "无法启用不可读或已损坏的 skill：$skillId" }
-                registryStore.set(
-                    entry.id,
-                    SkillRegistryEntry(enabled = enabled, source = entry.source, installState = INSTALL_STATE_INSTALLED),
-                )
-                invalidateIndexLocked()
-                entry.copy(enabled = enabled)
+    fun setSkillEnabled(skillId: String, enabled: Boolean): SkillEntryResult {
+        return try {
+            withMutationLock {
+                synchronized(indexLock) {
+                    val entry = listSkillsForManagement().firstOrNull { it.id == skillId && it.installed }
+                        ?: return@synchronized SkillEntryResult.Failure(
+                            SkillManagementErrorCode.NOT_FOUND,
+                            "未找到已安装 skill：$skillId",
+                        )
+                    if (!entry.readable && enabled) {
+                        return@synchronized SkillEntryResult.Failure(
+                            SkillManagementErrorCode.NOT_READABLE,
+                            "无法启用不可读或已损坏的 skill：$skillId",
+                        )
+                    }
+                    registryStore.set(
+                        entry.id,
+                        SkillRegistryEntry(enabled = enabled, source = entry.source, installState = INSTALL_STATE_INSTALLED),
+                    )
+                    invalidateIndexLocked()
+                    SkillEntryResult.Success(entry.copy(enabled = enabled))
+                }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: SkillRecoveryRequiredException) {
+            AndroidAgentLogger.warnThrottled("skill_toggle_recovery_required") {
+                "Skill toggle blocked by pending recovery: type=${failure.safeLogType()}"
+            }
+            SkillEntryResult.Failure(
+                SkillManagementErrorCode.RECOVERY_REQUIRED,
+                "Skill 存储存在待恢复的变更，请打开 Skills 管理页后重试",
+            )
+        } catch (failure: IOException) {
+            AndroidAgentLogger.warnThrottled("skill_toggle_io_failed") {
+                "Skill toggle failed: type=${failure.safeLogType()}"
+            }
+            SkillEntryResult.Failure(SkillManagementErrorCode.STORAGE_ERROR, "无法保存 Skill 开关状态")
+        } catch (failure: Exception) {
+            AndroidAgentLogger.warnThrottled("skill_toggle_failed") {
+                "Skill toggle failed: type=${failure.safeLogType()}"
+            }
+            SkillEntryResult.Failure(SkillManagementErrorCode.STORAGE_ERROR, "无法更新 Skill 开关状态")
         }
     }
 
-    fun deleteSkill(skillId: String): Boolean {
-        return withMutationLock {
-            synchronized(indexLock) {
-                val entry = listSkillsForManagement().firstOrNull { it.id == skillId && it.installed }
-                    ?: return@synchronized false
-                val targetDir = managedSkillDirectory(entry) ?: return@synchronized false
-                val registrySnapshot = captureRegistryRecoverySnapshots(listOf(entry.id)).single()
-                val operation = runCatching {
-                    createSkillRecoveryOperationDirectory(skillsRoot)
-                }.getOrElse { return@synchronized false }
-                val workRoot = skillInstallerWorkRoot(skillsRoot)
-                val backupRoot = File(operation, "backup")
-                if (!backupRoot.mkdir()) {
-                    deleteSkillPathWithoutFollowingLinks(workRoot, operation)
-                    return@synchronized false
-                }
-                val backupDir = File(backupRoot, entry.id)
-                var registryMutationStarted = false
-                try {
-                    val journal = PendingSkillRecoveryJournal.begin(
-                        skillsRoot = skillsRoot,
-                        operationDirectory = operation,
-                        records = listOf(
-                            SkillRecoveryRecord(
-                                id = entry.id,
-                                originalTargetExisted = true,
-                                registrySnapshot = registrySnapshot,
-                            )
-                        ),
-                    )
-                    moveSkillDirectoryAtomically(targetDir, backupDir)
-                    journal.markBackupCompleted(entry.id)
-                    registryMutationStarted = true
-                    if (entry.source == BUILTIN_SOURCE) {
-                        registryStore.set(
-                            entry.id,
-                            SkillRegistryEntry(
-                                enabled = false,
-                                source = BUILTIN_SOURCE,
-                                installState = INSTALL_STATE_REMOVED_BUILTIN,
+    fun deleteSkill(skillId: String): Boolean = deleteSkillResult(skillId) is SkillDeleteResult.Success
+
+    fun deleteSkillResult(skillId: String): SkillDeleteResult {
+        return try {
+            withMutationLock {
+                synchronized(indexLock) {
+                    val entry = listSkillsForManagement().firstOrNull { it.id == skillId && it.installed }
+                        ?: return@synchronized SkillDeleteResult.Failure(
+                            SkillManagementErrorCode.NOT_FOUND,
+                            "未找到已安装 skill：$skillId",
+                        )
+                    val targetDir = managedSkillDirectory(entry)
+                        ?: return@synchronized SkillDeleteResult.Failure(
+                            SkillManagementErrorCode.NOT_FOUND,
+                            "Skill 目录不在应用私有存储内：$skillId",
+                        )
+                    val registrySnapshot = captureRegistryRecoverySnapshots(listOf(entry.id)).single()
+                    val operation = runCatching {
+                        createSkillRecoveryOperationDirectory(skillsRoot)
+                    }.getOrElse {
+                        return@synchronized SkillDeleteResult.Failure(
+                            SkillManagementErrorCode.STORAGE_ERROR,
+                            "无法创建 Skill 删除事务",
+                        )
+                    }
+                    val workRoot = skillInstallerWorkRoot(skillsRoot)
+                    val backupRoot = File(operation, "backup")
+                    if (!backupRoot.mkdir()) {
+                        deleteSkillPathWithoutFollowingLinks(workRoot, operation)
+                        return@synchronized SkillDeleteResult.Failure(
+                            SkillManagementErrorCode.STORAGE_ERROR,
+                            "无法创建 Skill 删除备份",
+                        )
+                    }
+                    val backupDir = File(backupRoot, entry.id)
+                    var registryMutationStarted = false
+                    try {
+                        val journal = PendingSkillRecoveryJournal.begin(
+                            skillsRoot = skillsRoot,
+                            operationDirectory = operation,
+                            records = listOf(
+                                SkillRecoveryRecord(
+                                    id = entry.id,
+                                    originalTargetExisted = true,
+                                    registrySnapshot = registrySnapshot,
+                                )
                             ),
                         )
-                    } else {
-                        registryStore.remove(entry.id)
-                    }
-                    invalidateIndexLocked()
-                    journal.clear()
-                    true
-                } catch (error: Exception) {
-                    val journalExists = Files.exists(
-                        File(operation, JOURNAL_FILE_NAME).toPath(),
-                        LinkOption.NOFOLLOW_LINKS,
-                    )
-                    val rollbackComplete = !journalExists || runCatching {
-                        val recovered = recoverPendingSkillOperations(skillsRoot)
-                        restoreRecoveredRegistry(recovered)
-                        completeRecoveredSkillOperations(skillsRoot, recovered)
-                    }.isSuccess
-                    if (!rollbackComplete) {
-                        throw SkillRecoveryRequiredException(
-                            "Skill 删除失败，且文件或 registry 尚未完整恢复",
-                            error,
-                        )
-                    }
-                    invalidateIndexLocked()
-                    if (registryMutationStarted) throw error
-                    false
-                } finally {
-                    if (!Files.exists(
+                        moveSkillDirectoryAtomically(targetDir, backupDir)
+                        journal.markBackupCompleted(entry.id)
+                        registryMutationStarted = true
+                        if (entry.source == BUILTIN_SOURCE) {
+                            registryStore.set(
+                                entry.id,
+                                SkillRegistryEntry(
+                                    enabled = false,
+                                    source = BUILTIN_SOURCE,
+                                    installState = INSTALL_STATE_REMOVED_BUILTIN,
+                                ),
+                            )
+                        } else {
+                            registryStore.remove(entry.id)
+                        }
+                        invalidateIndexLocked()
+                        journal.clear()
+                        SkillDeleteResult.Success(entry.id)
+                    } catch (error: Exception) {
+                        val journalExists = Files.exists(
                             File(operation, JOURNAL_FILE_NAME).toPath(),
                             LinkOption.NOFOLLOW_LINKS,
                         )
-                    ) {
-                        // 成功删除时备份内可能含历史 symlink，必须只 unlink，不能递归跟随。
-                        deleteSkillPathWithoutFollowingLinks(workRoot, operation)
+                        val rollbackComplete = !journalExists || runCatching {
+                            val recovered = recoverPendingSkillOperations(skillsRoot)
+                            restoreRecoveredRegistry(recovered)
+                            completeRecoveredSkillOperations(skillsRoot, recovered)
+                        }.isSuccess
+                        if (!rollbackComplete) {
+                            throw SkillRecoveryRequiredException(
+                                "Skill 删除失败，且文件或 registry 尚未完整恢复",
+                                error,
+                            )
+                        }
+                        invalidateIndexLocked()
+                        if (registryMutationStarted) throw error
+                        SkillDeleteResult.Failure(
+                            SkillManagementErrorCode.STORAGE_ERROR,
+                            "Skill 删除失败，原文件已保留",
+                        )
+                    } finally {
+                        if (!Files.exists(
+                                File(operation, JOURNAL_FILE_NAME).toPath(),
+                                LinkOption.NOFOLLOW_LINKS,
+                            )
+                        ) {
+                            // 成功删除时备份内可能含历史 symlink，必须只 unlink，不能递归跟随。
+                            deleteSkillPathWithoutFollowingLinks(workRoot, operation)
+                        }
                     }
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: SkillRecoveryRequiredException) {
+            AndroidAgentLogger.warnThrottled("skill_delete_recovery_required") {
+                "Skill delete blocked by pending recovery: type=${failure.safeLogType()}"
+            }
+            SkillDeleteResult.Failure(
+                SkillManagementErrorCode.RECOVERY_REQUIRED,
+                "Skill 存储存在待恢复的变更，请打开 Skills 管理页后重试",
+            )
+        } catch (failure: IOException) {
+            AndroidAgentLogger.warnThrottled("skill_delete_io_failed") {
+                "Skill delete failed: type=${failure.safeLogType()}"
+            }
+            SkillDeleteResult.Failure(SkillManagementErrorCode.STORAGE_ERROR, "无法删除 Skill")
+        } catch (failure: Exception) {
+            AndroidAgentLogger.warnThrottled("skill_delete_failed") {
+                "Skill delete failed: type=${failure.safeLogType()}"
+            }
+            SkillDeleteResult.Failure(SkillManagementErrorCode.STORAGE_ERROR, "无法删除 Skill")
         }
     }
 
-    fun installBuiltinSkill(skillId: String): SkillIndexEntry {
-        return withMutationLock {
-            synchronized(indexLock) {
-                builtinStore.installBuiltin(skillId, registryStore)
-                invalidateIndexLocked()
-                findInstalledSkill(skillId)
-                    ?: throw IllegalStateException("安装内置 skill 后索引失败：$skillId")
+    fun installBuiltinSkill(skillId: String): SkillEntryResult {
+        return try {
+            withMutationLock {
+                synchronized(indexLock) {
+                    if (builtinStore.findBuiltin(skillId) == null) {
+                        return@synchronized SkillEntryResult.Failure(
+                            SkillManagementErrorCode.NOT_FOUND,
+                            "未找到内置 skill：$skillId",
+                        )
+                    }
+                    builtinStore.installBuiltin(skillId, registryStore)
+                    invalidateIndexLocked()
+                    val installed = findInstalledSkill(skillId)
+                        ?: return@synchronized SkillEntryResult.Failure(
+                            SkillManagementErrorCode.STORAGE_ERROR,
+                            "安装内置 skill 后索引失败：$skillId",
+                        )
+                    SkillEntryResult.Success(installed)
+                }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: SkillRecoveryRequiredException) {
+            AndroidAgentLogger.warnThrottled("skill_reinstall_recovery_required") {
+                "Builtin skill reinstall blocked by pending recovery: type=${failure.safeLogType()}"
+            }
+            SkillEntryResult.Failure(
+                SkillManagementErrorCode.RECOVERY_REQUIRED,
+                "Skill 存储存在待恢复的变更，请打开 Skills 管理页后重试",
+            )
+        } catch (failure: IOException) {
+            AndroidAgentLogger.warnThrottled("skill_reinstall_io_failed") {
+                "Builtin skill reinstall failed: type=${failure.safeLogType()}"
+            }
+            SkillEntryResult.Failure(SkillManagementErrorCode.STORAGE_ERROR, "无法恢复内置 Skill")
+        } catch (failure: Exception) {
+            AndroidAgentLogger.warnThrottled("skill_reinstall_failed") {
+                "Builtin skill reinstall failed: type=${failure.safeLogType()}"
+            }
+            SkillEntryResult.Failure(SkillManagementErrorCode.STORAGE_ERROR, "无法恢复内置 Skill")
         }
     }
 
@@ -533,11 +642,11 @@ class SkillIndexService(
         val discovered = skillsRoot.walkTopDown()
             .onEnter { dir ->
                 dir.name != ".git" &&
-                    !Files.isSymbolicLink(dir.toPath()) &&
+                    !isSymbolicLinkSafe(dir) &&
                     runCatching { dir.canonicalFile.toPath().startsWith(canonicalRoot) }.getOrDefault(false)
             }
             .filter {
-                it.isFile && it.name == "SKILL.md" && !Files.isSymbolicLink(it.toPath())
+                it.isFile && it.name == "SKILL.md" && !isSymbolicLinkSafe(it)
             }
             .mapNotNull { skillFile ->
                 val skillDir = skillFile.parentFile ?: return@mapNotNull null
@@ -555,8 +664,8 @@ class SkillIndexService(
         // 顶层子目录自身无读权限时 walkTopDown 无法进入其内部，保底暴露为不可读条目以便在管理页清理。
         skillsRoot.listFiles().orEmpty().forEach { child ->
             if (
-                !Files.isSymbolicLink(child.toPath()) &&
-                Files.isDirectory(child.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                !isSymbolicLinkSafe(child) &&
+                runCatching { Files.isDirectory(child.toPath(), LinkOption.NOFOLLOW_LINKS) }.getOrDefault(false) &&
                 child.listFiles() == null
             ) {
                 buildUnreadableEntry(child, registry, builtinAssets)?.let(discovered::add)
@@ -575,7 +684,7 @@ class SkillIndexService(
         val canonicalPath = canonicalDir.toPath()
         if (!canonicalPath.startsWith(canonicalRoot) || canonicalPath == canonicalRoot) return null
         val skillFile = File(canonicalDir, "SKILL.md")
-        if (Files.isSymbolicLink(skillFile.toPath())) return null
+        if (isSymbolicLinkSafe(skillFile)) return null
         val parsed = SkillParser.parseSkillFile(skillFile)
         if (parsed == null) {
             val fallbackId = SkillParser.sanitizeSkillId(canonicalDir.name, null)
@@ -614,7 +723,7 @@ class SkillIndexService(
         registry: Map<String, SkillRegistryEntry>,
         builtinAssets: Map<String, BuiltinSkillAsset>,
     ): SkillIndexEntry? {
-        if (Files.isSymbolicLink(skillDir.toPath())) return null
+        if (isSymbolicLinkSafe(skillDir)) return null
         val canonicalRoot = runCatching { skillsRoot.canonicalFile.toPath() }.getOrNull() ?: return null
         val canonicalDir = runCatching { skillDir.canonicalFile }.getOrNull() ?: return null
         val canonicalPath = canonicalDir.toPath()
@@ -670,7 +779,7 @@ class SkillIndexService(
     private fun managedSkillDirectory(entry: SkillIndexEntry): File? {
         val canonicalRoot = skillsRoot.canonicalFile.toPath()
         val requested = File(entry.rootPath)
-        if (Files.isSymbolicLink(requested.toPath())) return null
+        if (isSymbolicLinkSafe(requested)) return null
         val canonical = runCatching { requested.canonicalFile }.getOrNull() ?: return null
         val candidatePath = canonical.toPath()
         return canonical.takeIf {
@@ -697,29 +806,38 @@ class SkillLoader(private val skillsRoot: File) {
         triggerReason: String,
     ): ResolvedSkillContext? {
         if (!entry.installed) return null
-        val requestedRoot = File(entry.rootPath)
-        if (Files.isSymbolicLink(requestedRoot.toPath())) return null
-        val skillDir = runCatching { requestedRoot.canonicalFile }.getOrNull() ?: return null
-        val rootPath = canonicalSkillsRoot.toPath()
-        val skillPath = skillDir.toPath()
-        if (!skillPath.startsWith(rootPath) || skillPath == rootPath) return null
-        val skillFile = File(skillDir, "SKILL.md")
-        if (Files.isSymbolicLink(skillFile.toPath())) return null
-        val parsed = SkillParser.parseSkillFile(skillFile) ?: return null
-        val loadedReferences = when (val resources = resourceReader.listResources(entry, "references")) {
-            is SkillResourceListResult.Success -> resources.resources.map { it.relativePath }
-            is SkillResourceListResult.Failure -> emptyList()
+        return try {
+            val requestedRoot = File(entry.rootPath)
+            if (isSymbolicLinkSafe(requestedRoot)) return null
+            val skillDir = runCatching { requestedRoot.canonicalFile }.getOrNull() ?: return null
+            val rootPath = canonicalSkillsRoot.toPath()
+            val skillPath = skillDir.toPath()
+            if (!skillPath.startsWith(rootPath) || skillPath == rootPath) return null
+            val skillFile = File(skillDir, "SKILL.md")
+            if (isSymbolicLinkSafe(skillFile)) return null
+            val parsed = SkillParser.parseSkillFile(skillFile) ?: return null
+            val loadedReferences = when (val resources = resourceReader.listResources(entry, "references")) {
+                is SkillResourceListResult.Success -> resources.resources.map { it.relativePath }
+                is SkillResourceListResult.Failure -> emptyList()
+            }
+            ResolvedSkillContext(
+                skillId = entry.id,
+                frontmatter = parsed.frontmatter,
+                metadata = entry.metadata,
+                bodyMarkdown = parsed.body,
+                loadedReferences = loadedReferences,
+                scriptsDir = File(skillDir, "scripts").takeIf { it.isDirectory }?.absolutePath,
+                assetsDir = File(skillDir, "assets").takeIf { it.isDirectory }?.absolutePath,
+                triggerReason = triggerReason,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            AndroidAgentLogger.warnThrottled("skill_load_failed") {
+                "Skill load failed: type=${failure.safeLogType()}"
+            }
+            null
         }
-        return ResolvedSkillContext(
-            skillId = entry.id,
-            frontmatter = parsed.frontmatter,
-            metadata = entry.metadata,
-            bodyMarkdown = parsed.body,
-            loadedReferences = loadedReferences,
-            scriptsDir = File(skillDir, "scripts").takeIf { it.isDirectory }?.absolutePath,
-            assetsDir = File(skillDir, "assets").takeIf { it.isDirectory }?.absolutePath,
-            triggerReason = triggerReason,
-        )
     }
 }
 

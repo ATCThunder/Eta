@@ -1828,4 +1828,7 @@
   <string name="magpie_msg_open_web_failed">无法打开 Magpie 管理页</string>
   <string name="magpie_msg_install_failed">安装失败：%1$s</string>
   <string name="magpie_err_gateway_not_running">本机 Magpie 网关未运行，请在 Linux 工具环境 → Magpie 中启动。</string>
+  <string name="platform_feature_unsupported">当前 Android 版本不支持此功能</string>
+  <string name="platform_feature_requires_android">需要 Android API %1$d 及以上版本</string>
+  <string name="platform_feature_not_enabled">当前设备未启用此功能</string>
 </resources>

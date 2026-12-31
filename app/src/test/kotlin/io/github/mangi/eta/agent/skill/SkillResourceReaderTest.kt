@@ -1,8 +1,10 @@
 package io.github.mangi.eta.agent.skill
 
 import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeNoException
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -79,6 +81,46 @@ class SkillResourceReaderTest {
 
         val failure = result as SkillResourceReadResult.Failure
         assertEquals(SkillResourceErrorCode.INVALID_SKILL_ROOT, failure.error.code)
+    }
+
+    @Test
+    fun rejectsControlCharactersSymlinkComponentsAndOversizedDepth() {
+        val skillsRoot = temporaryFolder.newFolder("strict-path-skills")
+        val skillRoot = File(skillsRoot, "reader").also { it.mkdirs() }
+        File(skillRoot, "SKILL.md").writeText("main")
+        val references = File(skillRoot, "references").also { it.mkdirs() }
+        val external = File(temporaryFolder.newFolder("external-resource"), "secret.txt")
+        external.writeText("outside")
+        val link = File(references, "link.txt")
+        try {
+            Files.createSymbolicLink(link.toPath(), external.toPath())
+        } catch (error: Exception) {
+            assumeNoException(error)
+        }
+        val reader = SkillResourceReader(skillsRoot)
+        val entry = entry(skillRoot)
+
+        listOf(
+            "references/\u0000guide.md",
+            "references/../../outside.txt",
+            "references/./guide.md",
+            "references//guide.md",
+        ).forEach { path ->
+            val result = reader.readText(entry, path) as SkillResourceReadResult.Failure
+            assertEquals(SkillResourceErrorCode.INVALID_RELATIVE_PATH, result.error.code)
+        }
+        val symlinkRead = reader.readText(entry, "references/link.txt") as SkillResourceReadResult.Failure
+        assertEquals(SkillResourceErrorCode.INVALID_RELATIVE_PATH, symlinkRead.error.code)
+        val symlinkList = reader.listResources(entry, "references") as SkillResourceListResult.Failure
+        assertEquals(SkillResourceErrorCode.INVALID_RELATIVE_PATH, symlinkList.error.code)
+
+        val shallow = SkillResourceReader(
+            skillsRoot = skillsRoot,
+            limits = SkillResourceLimits(maxPathDepth = 1),
+        )
+        val tooDeep = shallow.readText(entry, "references/nested/guide.md") as
+            SkillResourceReadResult.Failure
+        assertEquals(SkillResourceErrorCode.INVALID_RELATIVE_PATH, tooDeep.error.code)
     }
 
     @Test

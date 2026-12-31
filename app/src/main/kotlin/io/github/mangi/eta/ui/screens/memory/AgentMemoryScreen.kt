@@ -618,15 +618,27 @@ internal fun AgentMemoryScreen(
                 onDismissRequest = { onAction(AgentMemoryAction.DismissNotice) },
                 onDismissFinished = { if (state.notice == null) retainedNotice = null },
             ) {
-                GlassDialogButton(
-                    onClick = { onAction(AgentMemoryAction.DismissNotice) },
-                    role = GlassDialogButtonRole.Normal,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = stringResource(R.string.ui_knew_cb63c6),
-                        style = MiuixTheme.textStyles.button,
+                if (state.canRetry) {
+                    DialogActions(
+                        cancelText = stringResource(R.string.ui_knew_cb63c6),
+                        confirmText = stringResource(R.string.action_retry),
+                        onCancel = { onAction(AgentMemoryAction.DismissNotice) },
+                        onConfirm = {
+                            onAction(AgentMemoryAction.DismissNotice)
+                            state.callbacks.onRetry()
+                        },
                     )
+                } else {
+                    GlassDialogButton(
+                        onClick = { onAction(AgentMemoryAction.DismissNotice) },
+                        role = GlassDialogButtonRole.Normal,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.ui_knew_cb63c6),
+                            style = MiuixTheme.textStyles.button,
+                        )
+                    }
                 }
             }
         },
@@ -640,6 +652,15 @@ internal fun AgentMemoryScreen(
             ) {
                 InfiniteProgressIndicator(size = 24.dp)
             }
+        } else if (state.unavailableReason != null && state.volumes.isEmpty()) {
+            MemoryUnavailableCard(
+                reason = state.unavailableReason.orEmpty(),
+                onRetry = state.callbacks.onRetry,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = paddingValues.calculateTopPadding())
+                    .padding(horizontal = sidePadding),
+            )
         } else if (state.isRawMarkdownMode) {
             Column(
                 modifier = Modifier
@@ -938,6 +959,44 @@ private fun MindPulseStatusStrip(
                     )
                 }
                 MindPulseUiState.Idle, null -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemoryUnavailableCard(
+    reason: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MiuixTheme.colorScheme
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.state_ui_failed_to_read_memory_please_try_again_later_caeaa6),
+                    style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.Medium),
+                    color = colors.onSurface,
+                )
+                Text(
+                    text = reason,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = colors.onSurfaceVariantSummary,
+                )
+                TextButton(
+                    text = stringResource(R.string.action_retry),
+                    onClick = onRetry,
+                    minHeight = 36.dp,
+                    insideMargin = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
             }
         }
     }

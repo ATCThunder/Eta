@@ -7,6 +7,7 @@ import java.nio.file.LinkOption
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNoException
 import org.junit.Before
@@ -246,9 +247,11 @@ class SkillRuntimeTest {
             val corruptedEntry = managementSkills.single { it.id == "corrupted-skill" }
             assertFalse(corruptedEntry.readable)
             assertFalse(corruptedEntry.enabled)
-            assertTrue(
-                runCatching { service.setSkillEnabled("corrupted-skill", true) }
-                    .exceptionOrNull() is IllegalArgumentException,
+            val toggleResult = service.setSkillEnabled("corrupted-skill", true)
+            assertTrue(toggleResult is SkillEntryResult.Failure)
+            assertEquals(
+                SkillManagementErrorCode.NOT_READABLE,
+                (toggleResult as SkillEntryResult.Failure).code,
             )
             assertTrue(service.deleteSkill("corrupted-skill"))
             assertFalse(corruptedDir.exists())
@@ -264,6 +267,125 @@ class SkillRuntimeTest {
             unreadableFile.setReadable(true, false)
         }
     }
+
+    @Test
+    fun installedSkillUsesAppPrivateStorageAndTogglePersistsAcrossServices() {
+        val context = RuntimeEnvironment.getApplication()
+        val skillsRoot = SkillRuntime.skillsRoot(context)
+        skillsRoot.deleteRecursively()
+        File(context.filesDir, ".eta-skill-installer").deleteRecursively()
+        val skillDir = File(skillsRoot, "private-demo").also { it.mkdirs() }
+        File(skillDir, "SKILL.md").writeText(
+            "---\nname: private-demo\ndescription: Loaded from app-private storage.\n---\n\n# Private demo\n"
+        )
+        File(skillDir, "references/guide.md").apply {
+            parentFile?.mkdirs()
+            writeText("private guide")
+        }
+        try {
+            assertTrue(
+                "Skills root must stay inside app-private filesDir",
+                skillsRoot.canonicalPath.startsWith(context.filesDir.canonicalPath),
+            )
+            val service = SkillIndexService(context = context, skillsRoot = skillsRoot)
+            val indexed = service.listSkillsForManagement(forceRefresh = true)
+                .single { it.id == "private-demo" }
+            assertTrue(indexed.readable)
+            assertTrue(indexed.enabled)
+            assertTrue(service.listInstalledSkills().any { it.id == "private-demo" })
+
+            val loaded = SkillLoader(skillsRoot).load(indexed, "test")
+            assertTrue(loaded?.bodyMarkdown.orEmpty().contains("Private demo"))
+            val resource = SkillResourceReader(skillsRoot).readText(
+                indexed,
+                "references/guide.md",
+            ) as SkillResourceReadResult.Success
+            assertEquals("private guide", resource.text)
+
+            val disabled = service.setSkillEnabled("private-demo", false)
+            assertTrue(disabled is SkillEntryResult.Success)
+            assertFalse((disabled as SkillEntryResult.Success).entry.enabled)
+            assertFalse(service.listInstalledSkills().any { it.id == "private-demo" })
+
+            val reloaded = SkillIndexService(context = context, skillsRoot = skillsRoot)
+                .listInstalledSkills()
+            assertFalse(reloaded.any { it.id == "private-demo" })
+            val persisted = SkillIndexService(context = context, skillsRoot = skillsRoot)
+                .listSkillsForManagement(forceRefresh = true)
+                .single { it.id == "private-demo" }
+            assertFalse(persisted.enabled)
+
+            val enabledAgain = reloadedService(context, skillsRoot)
+                .setSkillEnabled("private-demo", true)
+            assertTrue(enabledAgain is SkillEntryResult.Success)
+            assertTrue(
+                SkillIndexService(context = context, skillsRoot = skillsRoot)
+                    .listInstalledSkills()
+                    .any { it.id == "private-demo" }
+            )
+        } finally {
+            skillsRoot.deleteRecursively()
+            File(context.filesDir, ".eta-skill-installer").deleteRecursively()
+        }
+    }
+
+    @Test
+    fun managementResultsAreStableForMissingCorruptAndRecoveryRequiredSkill() {
+        val context = RuntimeEnvironment.getApplication()
+        val skillsRoot = temporaryFolder.newFolder("stable-result-skills")
+        val healthyDir = File(skillsRoot, "healthy").also { it.mkdirs() }
+        File(healthyDir, "SKILL.md").writeText(
+            "---\nname: healthy\ndescription: Healthy version.\n---\n\n# Healthy\n"
+        )
+        val corruptDir = File(skillsRoot, "corrupt").also { it.mkdirs() }
+        File(corruptDir, "SKILL.md").writeBytes(byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0x00))
+        val service = SkillIndexService(context = context, skillsRoot = skillsRoot)
+        service.listSkillsForManagement(forceRefresh = true)
+
+        val missingToggle = service.setSkillEnabled("missing-skill", true)
+        assertEquals(
+            SkillManagementErrorCode.NOT_FOUND,
+            (missingToggle as SkillEntryResult.Failure).code,
+        )
+        val missingDelete = service.deleteSkillResult("missing-skill")
+        assertEquals(
+            SkillManagementErrorCode.NOT_FOUND,
+            (missingDelete as SkillDeleteResult.Failure).code,
+        )
+        val corruptToggle = service.setSkillEnabled("corrupt", true)
+        assertEquals(
+            SkillManagementErrorCode.NOT_READABLE,
+            (corruptToggle as SkillEntryResult.Failure).code,
+        )
+        val corruptEntry = service.listSkillsForManagement(forceRefresh = true)
+            .single { it.id == "corrupt" }
+        assertFalse(corruptEntry.readable)
+        assertNull(SkillLoader(skillsRoot).load(corruptEntry, "test"))
+
+        val workRoot = skillInstallerWorkRoot(skillsRoot).also { assertTrue(it.mkdirs() || it.isDirectory) }
+        val operation = File(workRoot, "operation-" +
+            java.util.UUID.randomUUID().toString()).also { assertTrue(it.mkdir()) }
+        File(operation, JOURNAL_FILE_NAME).writeText("{not-json")
+        val recoveryToggle = service.setSkillEnabled("healthy", false)
+        assertEquals(
+            SkillManagementErrorCode.RECOVERY_REQUIRED,
+            (recoveryToggle as SkillEntryResult.Failure).code,
+        )
+        val recoveryDelete = service.deleteSkillResult("healthy")
+        assertEquals(
+            SkillManagementErrorCode.RECOVERY_REQUIRED,
+            (recoveryDelete as SkillDeleteResult.Failure).code,
+        )
+        assertTrue(
+            runCatching { service.listSkillsForManagement(forceRefresh = true) }
+                .exceptionOrNull() is SkillRecoveryRequiredException,
+        )
+    }
+
+    private fun reloadedService(context: android.content.Context, skillsRoot: File): SkillIndexService =
+        SkillIndexService(context = context, skillsRoot = skillsRoot).also {
+            it.listSkillsForManagement(forceRefresh = true)
+        }
 
     @Test
     fun unreadableBuiltinSkillFileHealsViaUnlinkDuringSync() {
